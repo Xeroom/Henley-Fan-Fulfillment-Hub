@@ -5,8 +5,9 @@
  * Version: 2.20.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
+ * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
+ * Primary Branch: main
  */
-
 if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
