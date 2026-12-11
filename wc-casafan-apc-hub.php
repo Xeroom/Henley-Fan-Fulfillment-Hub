@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.20.3
+ * Version: 2.21.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -42,12 +42,55 @@ function wcfh_register_settings() {
     register_setting( 'wcfh_settings_group', 'wcfh_apc_endpoint', array( 'sanitize_callback' => 'esc_url_raw', 'default' => 'https://hypaship.com/api/3.0' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_username', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'peter@henleyfan.com' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_password', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc1_name', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'APC - Office' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc1_despatch_email', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_name', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'APC - Warehouse' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_despatch_email', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_username', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_password', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_company', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_address1', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_city', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_postcode', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_service_code', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'ND16' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_product_description', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'Ceiling fans' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_default_item_weight', array( 'sanitize_callback' => 'floatval', 'default' => 8.0 ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_default_length', array( 'sanitize_callback' => 'absint', 'default' => 40 ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_default_width', array( 'sanitize_callback' => 'absint', 'default' => 40 ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_default_height', array( 'sanitize_callback' => 'absint', 'default' => 30 ) );
+}
+
+function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
+    $location_key  = sanitize_key( (string) $location_key ) === 'loc2' ? 'loc2' : 'loc1';
+    $username      = get_option( 'wcfh_apc_username', 'peter@henleyfan.com' );
+    $password      = get_option( 'wcfh_apc_password', '' );
+    $loc2_username = trim( (string) get_option( 'wcfh_apc_loc2_username', '' ) );
+    $loc2_password = (string) get_option( 'wcfh_apc_loc2_password', '' );
+    $config        = array(
+        'key'            => $location_key,
+        'name'           => get_option( 'wcfh_apc_' . $location_key . '_name', $location_key === 'loc1' ? 'APC - Office' : 'APC - Warehouse' ),
+        'despatch_email' => get_option( 'wcfh_apc_' . $location_key . '_despatch_email', '' ),
+        'endpoint'       => rtrim( trim( (string) get_option( 'wcfh_apc_endpoint', 'https://hypaship.com/api/3.0' ) ), '/' ),
+        'username'       => $location_key === 'loc2' && $loc2_username !== '' ? $loc2_username : $username,
+        'password'       => $location_key === 'loc2' && $loc2_password !== '' ? $loc2_password : $password,
+        'collection'     => array(
+            'company'  => '',
+            'address1' => '',
+            'city'     => '',
+            'postcode' => '',
+        ),
+    );
+
+    if ( $location_key === 'loc2' ) {
+        $config['collection'] = array(
+            'company'  => trim( (string) get_option( 'wcfh_apc_loc2_collection_company', '' ) ),
+            'address1' => trim( (string) get_option( 'wcfh_apc_loc2_collection_address1', '' ) ),
+            'city'     => trim( (string) get_option( 'wcfh_apc_loc2_collection_city', '' ) ),
+            'postcode' => trim( (string) get_option( 'wcfh_apc_loc2_collection_postcode', '' ) ),
+        );
+    }
+
+    return $config;
 }
 
 // 3. Render Settings Page
@@ -73,19 +116,71 @@ function wcfh_render_settings_page() {
                     </td>
                 </tr>
                 <tr>
-                    <th scope="row">APC Hypaship API v3 URL</th>
+                    <th colspan="2"><h2>Location 1: APC - Office (Default)</h2></th>
+                </tr>
+                <tr>
+                    <th scope="row">Location Name</th>
+                    <td><input type="text" name="wcfh_apc_loc1_name" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc1_name', 'APC - Office' ) ); ?>" class="regular-text" /></td>
+                </tr>
+                <tr>
+                    <th scope="row">Office Despatcher Email(s)</th>
+                    <td>
+                        <input type="text" name="wcfh_apc_loc1_despatch_email" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc1_despatch_email', '' ) ); ?>" class="regular-text" />
+                        <p class="description">Comma-separated email addresses for merged APC labels.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">APC Endpoint</th>
                     <td>
                         <input type="url" name="wcfh_apc_endpoint" value="<?php echo esc_attr( get_option( 'wcfh_apc_endpoint', 'https://hypaship.com/api/3.0' ) ); ?>" class="regular-text" />
                         <p class="description">Live API v3 base URL: <code>https://hypaship.com/api/3.0</code></p>
                     </td>
                 </tr>
                 <tr>
-                    <th scope="row">APC Hypaship Username</th>
+                    <th scope="row">Username</th>
                     <td><input type="text" name="wcfh_apc_username" value="<?php echo esc_attr( get_option( 'wcfh_apc_username', 'peter@henleyfan.com' ) ); ?>" class="regular-text" /></td>
                 </tr>
                 <tr>
-                    <th scope="row">APC Hypaship Password</th>
+                    <th scope="row">Password</th>
                     <td><input type="password" name="wcfh_apc_password" value="<?php echo esc_attr( get_option( 'wcfh_apc_password', '' ) ); ?>" class="regular-text" /></td>
+                </tr>
+                <tr>
+                    <th colspan="2"><h2>Location 2: APC - Warehouse</h2></th>
+                </tr>
+                <tr>
+                    <th scope="row">Location Name</th>
+                    <td><input type="text" name="wcfh_apc_loc2_name" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_name', 'APC - Warehouse' ) ); ?>" class="regular-text" /></td>
+                </tr>
+                <tr>
+                    <th scope="row">Warehouse Despatcher Email(s)</th>
+                    <td>
+                        <input type="text" name="wcfh_apc_loc2_despatch_email" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_despatch_email', '' ) ); ?>" class="regular-text" />
+                        <p class="description">Comma-separated email addresses for merged APC labels.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Warehouse APC Username</th>
+                    <td>
+                        <input type="text" name="wcfh_apc_loc2_username" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_username', '' ) ); ?>" class="regular-text" />
+                        <p class="description">Leave blank to use the Location 1 APC username.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Warehouse APC Password</th>
+                    <td>
+                        <input type="password" name="wcfh_apc_loc2_password" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_password', '' ) ); ?>" class="regular-text" />
+                        <p class="description">Leave blank to use the Location 1 APC password.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Warehouse Collection Address</th>
+                    <td>
+                        <input type="text" name="wcfh_apc_loc2_collection_company" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_company', '' ) ); ?>" class="regular-text" placeholder="Company Name" /><br>
+                        <input type="text" name="wcfh_apc_loc2_collection_address1" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_address1', '' ) ); ?>" class="regular-text" placeholder="Address Line 1" /><br>
+                        <input type="text" name="wcfh_apc_loc2_collection_city" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_city', '' ) ); ?>" class="regular-text" placeholder="City" /><br>
+                        <input type="text" name="wcfh_apc_loc2_collection_postcode" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_postcode', '' ) ); ?>" class="regular-text" placeholder="Postcode" />
+                        <p class="description">Optional. Set Address Line 1 and Postcode to send this collection address with warehouse bookings. If omitted, Hypaship uses the account default collection address.</p>
+                    </td>
                 </tr>
                 <tr>
                     <th scope="row">Default APC Service Code</th>
@@ -171,9 +266,14 @@ function wcfh_get_order_pdf_base64( $order, &$debug_log = array() ) {
         }
     }
 
-    $endpoint = rtrim( get_option( 'wcfh_apc_endpoint', 'https://hypaship.com/api/3.0' ), '/' );
-    $username = get_option( 'wcfh_apc_username', 'peter@henleyfan.com' );
-    $password = get_option( 'wcfh_apc_password', '' );
+    $location = wcfh_get_apc_location_config( $order->get_meta( '_apc_location' ) ?: 'loc1' );
+    $endpoint = $location['endpoint'];
+    $username = $location['username'];
+    $password = $location['password'];
+    if ( $endpoint === '' || $password === '' ) {
+        $debug_log[] = 'Missing APC endpoint or password for ' . $location['name'] . '.';
+        return '';
+    }
 
     $apc_order_id = trim( (string) $order->get_meta( '_apc_order_id' ) );
     $waybill_raw  = trim( (string) $order->get_meta( '_apc_consignment_number' ) );
@@ -482,6 +582,255 @@ function wcfh_handle_print_batch_labels() {
     exit;
 }
 
+function wcfh_get_apc_label_email_data( $order_ids ) {
+    $clean_ids = array();
+    foreach ( (array) $order_ids as $order_id ) {
+        if ( ! preg_match( '/^[0-9]+$/D', (string) $order_id ) || absint( $order_id ) < 1 ) {
+            return new WP_Error( 'wcfh_invalid_order_id', 'The selected order list contains an invalid order ID.' );
+        }
+        $clean_ids[] = absint( $order_id );
+    }
+    $order_ids = array_values( array_unique( $clean_ids ) );
+    if ( empty( $order_ids ) ) {
+        return new WP_Error( 'wcfh_no_orders', 'Select at least one order with an active APC consignment.' );
+    }
+
+    $labels = array();
+    $rows   = array();
+    $orders = array();
+
+    foreach ( $order_ids as $order_id ) {
+        $order = wc_get_order( $order_id );
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            return new WP_Error( 'wcfh_invalid_order', sprintf( 'Order ID %d could not be loaded.', $order_id ) );
+        }
+
+        $waybill = $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' );
+        if ( trim( (string) $waybill ) === '' ) {
+            return new WP_Error( 'wcfh_missing_consignment', sprintf( 'Order #%s has no active APC consignment.', $order->get_order_number() ) );
+        }
+
+        $debug_log = array();
+        $base64    = wcfh_get_order_pdf_base64( $order, $debug_log );
+        $pdf       = $base64 !== '' ? base64_decode( $base64, true ) : false;
+        if ( $pdf === false || strpos( $pdf, '%PDF' ) !== 0 ) {
+            return new WP_Error( 'wcfh_missing_label', sprintf( 'A valid APC label PDF is not available for order #%s.', $order->get_order_number() ) );
+        }
+
+        $box_count = absint( $order->get_meta( '_apc_parcel_count' ) );
+        if ( $box_count < 1 ) {
+            $box_count = 0;
+            foreach ( $order->get_items() as $item ) {
+                $box_count += max( 1, (int) $item->get_quantity() );
+            }
+            $box_count = max( 1, $box_count );
+        }
+
+        $customer_name = $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name();
+        $postcode      = $order->get_shipping_postcode() ?: $order->get_billing_postcode();
+        $labels[]      = array(
+            'order_number' => (string) $order->get_order_number(),
+            'b64'          => $base64,
+        );
+        $rows[] = array(
+            'order_number'  => (string) $order->get_order_number(),
+            'customer_name' => (string) $customer_name,
+            'postcode'      => (string) $postcode,
+            'box_count'     => $box_count,
+            'waybill'       => (string) $waybill,
+        );
+        $orders[] = $order;
+    }
+
+    return array(
+        'order_ids' => $order_ids,
+        'labels'    => $labels,
+        'rows'      => $rows,
+        'orders'    => $orders,
+    );
+}
+
+function wcfh_get_apc_despatch_recipients( $location ) {
+    $addresses = array_filter( array_map( 'trim', explode( ',', (string) $location['despatch_email'] ) ), 'strlen' );
+    if ( empty( $addresses ) ) {
+        return new WP_Error( 'wcfh_missing_despatch_email', sprintf( 'No despatcher email is configured for %s.', $location['name'] ) );
+    }
+
+    foreach ( $addresses as $address ) {
+        if ( ! is_email( $address ) ) {
+            return new WP_Error( 'wcfh_invalid_despatch_email', sprintf( 'Invalid despatcher email address configured for %s: %s.', $location['name'], $address ) );
+        }
+    }
+
+    return array_values( array_unique( $addresses ) );
+}
+
+add_action( 'wp_ajax_wcfh_prepare_apc_label_email', 'wcfh_ajax_prepare_apc_label_email' );
+function wcfh_ajax_prepare_apc_label_email() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_send_json_error( array( 'message' => 'Unauthorized.' ), 403 );
+    }
+    if ( ! check_ajax_referer( 'wcfh_email_apc_labels', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Security check failed. Reload the page and try again.' ), 403 );
+    }
+
+    $target = isset( $_POST['target_location'] ) ? sanitize_key( wp_unslash( $_POST['target_location'] ) ) : '';
+    if ( ! in_array( $target, array( 'loc1', 'loc2' ), true ) ) {
+        wp_send_json_error( array( 'message' => 'Select a valid APC despatch destination.' ), 400 );
+    }
+    $location   = wcfh_get_apc_location_config( $target );
+    $recipients = wcfh_get_apc_despatch_recipients( $location );
+    if ( is_wp_error( $recipients ) ) {
+        wp_send_json_error( array( 'message' => $recipients->get_error_message() ), 400 );
+    }
+
+    $raw_ids    = isset( $_POST['order_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['order_ids'] ) ) : '';
+    $label_data = wcfh_get_apc_label_email_data( explode( ',', $raw_ids ) );
+    if ( is_wp_error( $label_data ) ) {
+        wp_send_json_error( array( 'message' => $label_data->get_error_message() ), 400 );
+    }
+
+    wp_send_json_success( array(
+        'location_name' => $location['name'],
+        'labels'        => $label_data['labels'],
+        'rows'          => $label_data['rows'],
+    ) );
+}
+
+add_action( 'wp_ajax_wcfh_email_merged_apc_labels', 'wcfh_ajax_email_merged_apc_labels' );
+function wcfh_ajax_email_merged_apc_labels() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_send_json_error( array( 'message' => 'Unauthorized.' ), 403 );
+    }
+    if ( ! check_ajax_referer( 'wcfh_email_apc_labels', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Security check failed. Reload the page and try again.' ), 403 );
+    }
+
+    $target = isset( $_POST['target_location'] ) ? sanitize_key( wp_unslash( $_POST['target_location'] ) ) : '';
+    if ( ! in_array( $target, array( 'loc1', 'loc2' ), true ) ) {
+        wp_send_json_error( array( 'message' => 'Select a valid APC despatch destination.' ), 400 );
+    }
+    $raw_ids = isset( $_POST['order_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['order_ids'] ) ) : '';
+    $result  = wcfh_email_merged_apc_labels( explode( ',', $raw_ids ), $target );
+    if ( is_wp_error( $result ) ) {
+        wp_send_json_error( array( 'message' => $result->get_error_message() ), 400 );
+    }
+
+    wp_send_json_success( $result );
+}
+
+function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
+    if ( ! in_array( $target_location_key, array( 'loc1', 'loc2' ), true ) ) {
+        return new WP_Error( 'wcfh_invalid_despatch_target', 'Select a valid APC despatch destination.' );
+    }
+
+    $location   = wcfh_get_apc_location_config( $target_location_key );
+    $recipients = wcfh_get_apc_despatch_recipients( $location );
+    if ( is_wp_error( $recipients ) ) {
+        return $recipients;
+    }
+
+    $label_data = wcfh_get_apc_label_email_data( $order_ids );
+    if ( is_wp_error( $label_data ) ) {
+        return $label_data;
+    }
+
+    if ( ! isset( $_FILES['merged_pdf'] ) || ! is_array( $_FILES['merged_pdf'] ) || ! isset( $_FILES['merged_pdf']['error'], $_FILES['merged_pdf']['tmp_name'] ) || $_FILES['merged_pdf']['error'] !== UPLOAD_ERR_OK ) {
+        return new WP_Error( 'wcfh_missing_merged_pdf', 'The merged APC label PDF could not be uploaded.' );
+    }
+    $uploaded_file = $_FILES['merged_pdf']['tmp_name'];
+    if ( ! is_uploaded_file( $uploaded_file ) ) {
+        return new WP_Error( 'wcfh_invalid_merged_pdf_upload', 'The merged APC label PDF upload is invalid.' );
+    }
+    $pdf_binary = file_get_contents( $uploaded_file );
+    if ( $pdf_binary === false || strpos( $pdf_binary, '%PDF' ) !== 0 ) {
+        return new WP_Error( 'wcfh_invalid_merged_pdf', 'The merged APC label file is not a valid PDF.' );
+    }
+
+    $filename = sprintf(
+        'APC-Labels-%s-%s.pdf',
+        sanitize_file_name( $location['name'] ),
+        current_time( 'Y-m-d-Hi' )
+    );
+    $temp_dir = trailingslashit( get_temp_dir() ) . 'wcfh-apc-' . wp_generate_uuid4();
+    if ( ! mkdir( $temp_dir, 0700 ) ) {
+        return new WP_Error( 'wcfh_temp_dir_failed', 'Could not create a temporary directory for the merged APC labels.' );
+    }
+    $temp_path = trailingslashit( $temp_dir ) . $filename;
+    if ( file_put_contents( $temp_path, $pdf_binary, LOCK_EX ) !== strlen( $pdf_binary ) ) {
+        $cleanup_ok = true;
+        if ( is_file( $temp_path ) && ! unlink( $temp_path ) ) {
+            $cleanup_ok = false;
+        }
+        if ( is_dir( $temp_dir ) && ! rmdir( $temp_dir ) ) {
+            $cleanup_ok = false;
+        }
+        $message = 'Could not prepare the merged APC label PDF for email.';
+        if ( ! $cleanup_ok ) {
+            $message .= ' Temporary file cleanup was incomplete.';
+        }
+        return new WP_Error( 'wcfh_temp_pdf_failed', $message );
+    }
+
+    $rows_html = '';
+    $box_total = 0;
+    foreach ( $label_data['rows'] as $row ) {
+        $box_total += $row['box_count'];
+        $rows_html .= sprintf(
+            '<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td></tr>',
+            esc_html( $row['order_number'] ),
+            esc_html( $row['customer_name'] ),
+            esc_html( $row['postcode'] ),
+            $row['box_count'],
+            esc_html( $row['waybill'] )
+        );
+    }
+    $body = sprintf(
+        '<p>Please find the merged APC label PDF attached for %s.</p><table style="border-collapse:collapse"><thead><tr><th style="border:1px solid #ccc;padding:6px">Order #</th><th style="border:1px solid #ccc;padding:6px">Customer Name</th><th style="border:1px solid #ccc;padding:6px">Postcode</th><th style="border:1px solid #ccc;padding:6px">Box Count</th><th style="border:1px solid #ccc;padding:6px">APC Waybill</th></tr></thead><tbody>%s</tbody></table>',
+        esc_html( $location['name'] ),
+        $rows_html
+    );
+    $subject      = sprintf( 'APC labels for %s (%d orders)', $location['name'], count( $label_data['rows'] ) );
+    $headers      = array( 'Content-Type: text/html; charset=UTF-8' );
+    $sent         = wp_mail( $recipients, $subject, $body, $headers, array( $temp_path ) );
+    $deleted      = ! file_exists( $temp_path ) || unlink( $temp_path );
+    $dir_removed  = ! is_dir( $temp_dir ) || rmdir( $temp_dir );
+
+    if ( ! $sent ) {
+        return new WP_Error( 'wcfh_label_email_failed', sprintf( 'WordPress could not email the merged labels to %s. Check the WordPress mail configuration.', implode( ', ', $recipients ) ) );
+    }
+
+    $metadata_failures = array();
+    foreach ( $label_data['orders'] as $order ) {
+        $order->update_meta_data( '_apc_labels_emailed_to', $location['key'] );
+        $order->add_order_note( sprintf( 'Merged APC label PDF emailed to %s (%s).', $location['name'], implode( ', ', $recipients ) ) );
+        if ( ! $order->save() ) {
+            $metadata_failures[] = '#' . $order->get_order_number();
+        }
+    }
+
+    $message = sprintf(
+        'Merged labels for %d order(s) (%d box(es)) and emailed the PDF to %s.',
+        count( $label_data['rows'] ),
+        $box_total,
+        $location['name']
+    );
+    if ( ! empty( $metadata_failures ) ) {
+        $message .= ' Email was sent, but tracking metadata could not be saved for: ' . implode( ', ', $metadata_failures ) . '.';
+    }
+    if ( ! $deleted || ! $dir_removed ) {
+        $message .= ' Warning: temporary PDF cleanup was incomplete.';
+    }
+
+    return array(
+        'message'      => $message,
+        'order_ids'    => $label_data['order_ids'],
+        'target'       => $location['key'],
+        'target_name'  => $location['name'],
+        'label_count'  => $box_total,
+    );
+}
+
 // 5. Render Main Fulfillment Hub Dashboard
 function wcfh_render_dashboard_page() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
@@ -512,7 +861,8 @@ function wcfh_render_dashboard_page() {
             $notice_type    = 'error';
         } elseif ( $action === 'send_casafan_po' ) {
             $notice_message = wcfh_send_casafan_po_email( $order_ids, $xero_invoices );
-        } elseif ( $action === 'create_apc_labels' ) {
+        } elseif ( $action === 'create_apc' ) {
+            $location_key = isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1';
             $notice_message = wcfh_create_apc_hypaship_labels(
                 $order_ids,
                 $xero_invoices,
@@ -520,8 +870,12 @@ function wcfh_render_dashboard_page() {
                 $parcel_counts,
                 $parcel_weights,
                 $auto_complete,
-                $delivery_notes
+                $delivery_notes,
+                $location_key
             );
+        } elseif ( $action === 'email_apc_labels' ) {
+            $notice_message = 'Please enable JavaScript to merge and email APC labels.';
+            $notice_type    = 'error';
         }
     }
 
@@ -582,8 +936,25 @@ function wcfh_render_dashboard_page() {
                         ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
                     </button>
 
-                    <button type="submit" name="wcfh_action" value="create_apc_labels" class="button button-primary">
-                        🚚 Create APC Hypaship Labels
+                    <button type="submit" name="wcfh_action" value="create_apc" class="button button-primary">
+                        🚚 Create APC Labels
+                    </button>
+                    <select name="wcfh_apc_location" aria-label="APC collection location">
+                        <?php foreach ( array( 'loc1', 'loc2' ) as $location_key ) :
+                            $location = wcfh_get_apc_location_config( $location_key );
+                        ?>
+                            <option value="<?php echo esc_attr( $location['key'] ); ?>"><?php echo esc_html( $location['name'] ); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <select name="wcfh_despatch_target" aria-label="APC label email destination">
+                        <?php foreach ( array( 'loc1', 'loc2' ) as $location_key ) :
+                            $location = wcfh_get_apc_location_config( $location_key );
+                        ?>
+                            <option value="<?php echo esc_attr( $location['key'] ); ?>"><?php echo esc_html( 'Email Labels to ' . $location['name'] ); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <button type="submit" id="wcfh-email-apc-labels-btn" name="wcfh_action" value="email_apc_labels" class="button button-secondary">
+                        ✉ Send Selected Labels (1 PDF)
                     </button>
 
                     <label style="margin-left: 4px;">
@@ -678,6 +1049,9 @@ function wcfh_render_dashboard_page() {
                                 $sent_po           = $order->get_meta( '_casafan_po_number' );
                                 $apc_consignment   = $order->get_meta( '_apc_consignment_number' );
                                 $apc_order_id      = $order->get_meta( '_apc_order_id' );
+                                $apc_location_key  = $order->get_meta( '_apc_location' ) ?: 'loc1';
+                                $apc_location      = wcfh_get_apc_location_config( $apc_location_key );
+                                $apc_labels_emailed_to = $order->get_meta( '_apc_labels_emailed_to' );
                                 $apc_cancelled_ref = $order->get_meta( '_apc_last_cancelled_consignment' );
 
                                 $saved_instr     = $order->get_meta( '_apc_delivery_instructions' );
@@ -793,6 +1167,16 @@ function wcfh_render_dashboard_page() {
                                             'wcfh_download_label_' . $order_id
                                         );
                                     ?>
+                                        <span class="wcfh-apc-location-badge" style="display:inline-block; background:#f0e9ff; color:#5b2c83; padding:2px 6px; border-radius:3px; font-size:10px; margin-bottom:3px;">
+                                            <?php echo esc_html( $apc_location['name'] ); ?>
+                                        </span><br>
+                                        <?php if ( in_array( $apc_labels_emailed_to, array( 'loc1', 'loc2' ), true ) ) :
+                                            $emailed_location = wcfh_get_apc_location_config( $apc_labels_emailed_to );
+                                        ?>
+                                            <span class="wcfh-email-badge" style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:10px; margin-bottom:3px;">
+                                                <?php echo esc_html( '✉ Sent to ' . $emailed_location['name'] ); ?>
+                                            </span><br>
+                                        <?php endif; ?>
                                         <a href="<?php echo esc_url( $print_url ); ?>"
                                            target="_blank"
                                            class="button button-small"
@@ -982,6 +1366,131 @@ function wcfh_render_dashboard_page() {
 
             ajaxNoticesEl.appendChild(noticeDiv);
             noticeDiv.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
+        function loadPdfLib() {
+            if (window.PDFLib) {
+                return Promise.resolve(window.PDFLib);
+            }
+            return new Promise(function(resolve, reject) {
+                const script = document.createElement('script');
+                script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js';
+                script.onload = function() {
+                    if (window.PDFLib) {
+                        resolve(window.PDFLib);
+                    } else {
+                        reject(new Error('The PDF merging library did not load.'));
+                    }
+                };
+                script.onerror = function() {
+                    reject(new Error('Could not load the PDF merging library.'));
+                };
+                document.head.appendChild(script);
+            });
+        }
+
+        const mainForm = document.getElementById('wcfh-main-form');
+        const emailLabelsBtn = document.getElementById('wcfh-email-apc-labels-btn');
+        if (mainForm && emailLabelsBtn) {
+            mainForm.addEventListener('submit', async function(event) {
+                if (!event.submitter || event.submitter.value !== 'email_apc_labels') {
+                    return;
+                }
+                event.preventDefault();
+
+                const selectedIds = Array.from(mainForm.querySelectorAll('input[name="order_ids[]"]:checked'))
+                    .map(function(input) { return input.value; });
+                if (selectedIds.length === 0) {
+                    showAjaxNotice('error', 'Select at least one order with an active APC consignment.');
+                    return;
+                }
+
+                const targetSelect = mainForm.querySelector('select[name="wcfh_despatch_target"]');
+                const targetLocation = targetSelect ? targetSelect.value : 'loc1';
+                const originalText = emailLabelsBtn.textContent;
+                emailLabelsBtn.disabled = true;
+                emailLabelsBtn.textContent = 'Preparing labels...';
+
+                try {
+                    const nonce = <?php echo wp_json_encode( wp_create_nonce( 'wcfh_email_apc_labels' ) ); ?>;
+                    const prepareBody = new URLSearchParams();
+                    prepareBody.append('action', 'wcfh_prepare_apc_label_email');
+                    prepareBody.append('nonce', nonce);
+                    prepareBody.append('target_location', targetLocation);
+                    prepareBody.append('order_ids', selectedIds.join(','));
+
+                    const prepareResponse = await fetch(ajaxUrl, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                        body: prepareBody.toString()
+                    });
+                    const prepareResult = await prepareResponse.json();
+                    if (!prepareResponse.ok || !prepareResult.success) {
+                        throw new Error(prepareResult && prepareResult.data && prepareResult.data.message ? prepareResult.data.message : 'Could not load the selected APC labels.');
+                    }
+
+                    emailLabelsBtn.textContent = 'Merging PDF labels...';
+                    const pdfLib = await loadPdfLib();
+                    const mergedPdf = await pdfLib.PDFDocument.create();
+                    for (const label of prepareResult.data.labels) {
+                        const raw = atob(label.b64);
+                        const pdfBytes = new Uint8Array(raw.length);
+                        for (let i = 0; i < raw.length; i++) {
+                            pdfBytes[i] = raw.charCodeAt(i);
+                        }
+                        const sourcePdf = await pdfLib.PDFDocument.load(pdfBytes);
+                        const pages = await mergedPdf.copyPages(sourcePdf, sourcePdf.getPageIndices());
+                        pages.forEach(function(page) { mergedPdf.addPage(page); });
+                    }
+                    const mergedBytes = await mergedPdf.save();
+                    const targetName = prepareResult.data.location_name || targetLocation;
+                    const safeName = targetName.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || targetLocation;
+                    const now = new Date();
+                    const pad = function(value) { return String(value).padStart(2, '0'); };
+                    const filename = 'APC-Labels-' + safeName + '-' + now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes()) + '.pdf';
+                    const uploadBody = new FormData();
+                    uploadBody.append('action', 'wcfh_email_merged_apc_labels');
+                    uploadBody.append('nonce', nonce);
+                    uploadBody.append('target_location', targetLocation);
+                    uploadBody.append('order_ids', selectedIds.join(','));
+                    uploadBody.append('merged_pdf', new Blob([mergedBytes], { type: 'application/pdf' }), filename);
+
+                    emailLabelsBtn.textContent = 'Emailing merged PDF...';
+                    const sendResponse = await fetch(ajaxUrl, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        body: uploadBody
+                    });
+                    const sendResult = await sendResponse.json();
+                    if (!sendResponse.ok || !sendResult.success) {
+                        throw new Error(sendResult && sendResult.data && sendResult.data.message ? sendResult.data.message : 'Could not email the merged APC labels.');
+                    }
+
+                    showAjaxNotice('success', sendResult.data.message, 'APC Labels: ');
+                    const targetLabel = '✉ Sent to ' + (sendResult.data.target_name || targetName);
+                    (sendResult.data.order_ids || selectedIds).forEach(function(orderId) {
+                        const safeOrderId = parseInt(orderId, 10);
+                        if (!Number.isFinite(safeOrderId)) return;
+                        const checkbox = mainForm.querySelector('input[name="order_ids[]"][value="' + safeOrderId + '"]');
+                        const statusCell = checkbox ? checkbox.closest('tr').querySelector('.wcfh-status-cell') : null;
+                        if (!statusCell) return;
+                        const existingBadge = statusCell.querySelector('.wcfh-email-badge');
+                        if (existingBadge) existingBadge.remove();
+                        const badge = document.createElement('span');
+                        badge.className = 'wcfh-email-badge';
+                        badge.style.cssText = 'display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:10px; margin-bottom:3px;';
+                        badge.textContent = targetLabel;
+                        statusCell.appendChild(badge);
+                        statusCell.appendChild(document.createElement('br'));
+                    });
+                } catch (error) {
+                    showAjaxNotice('error', error && error.message ? error.message : 'Could not merge and email APC labels.', 'APC Labels Error: ');
+                } finally {
+                    emailLabelsBtn.disabled = false;
+                    emailLabelsBtn.textContent = originalText;
+                }
+            });
         }
 
         document.addEventListener('click', function(e) {
@@ -1232,10 +1741,12 @@ function wcfh_extract_label_from_response( $data, $raw_body ) {
 }
 
 // 7. Send Selected Orders to APC Hypaship API v3
-function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_numbers, $parcel_counts, $parcel_weights, $auto_complete, $delivery_notes = array() ) {
-    $endpoint       = rtrim( get_option( 'wcfh_apc_endpoint', 'https://hypaship.com/api/3.0' ), '/' );
-    $username       = get_option( 'wcfh_apc_username', 'peter@henleyfan.com' );
-    $password       = get_option( 'wcfh_apc_password', '' );
+function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_numbers, $parcel_counts, $parcel_weights, $auto_complete, $delivery_notes = array(), $location_key = 'loc1' ) {
+    $location       = wcfh_get_apc_location_config( $location_key );
+    $endpoint       = $location['endpoint'];
+    $username       = $location['username'];
+    $password       = $location['password'];
+    $location_name  = $location['name'];
     $service        = get_option( 'wcfh_apc_service_code', 'ND16' );
     $prod_desc      = trim( (string) get_option( 'wcfh_apc_product_description', 'Ceiling fans' ) );
     if ( $prod_desc === '' ) {
@@ -1246,8 +1757,8 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
     $def_wid        = max( 1, (int) get_option( 'wcfh_apc_default_width', 40 ) );
     $def_hei        = max( 1, (int) get_option( 'wcfh_apc_default_height', 30 ) );
 
-    if ( empty( $password ) ) {
-        return '<strong>APC Password Missing:</strong> Please go to <strong>WooCommerce → Fulfillment Settings</strong> and enter your APC Hypaship password before creating labels.';
+    if ( $endpoint === '' || empty( $password ) ) {
+        return sprintf( '<strong>APC Credentials Missing:</strong> Please configure the endpoint and password for %s in <strong>WooCommerce → Fulfillment Settings</strong> before creating labels.', esc_html( $location_name ) );
     }
 
     $results    = array();
@@ -1332,38 +1843,49 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         $postcode     = $order->get_shipping_postcode() ?: $order->get_billing_postcode();
         $country      = $order->get_shipping_country() ?: 'GB';
 
+        $apc_order = array(
+            'CollectionDate' => date( 'd/m/Y' ),
+            'ServiceCode'    => $service,
+            'Reference'      => $apc_reference,
+            'Delivery'       => array(
+                'CompanyName'  => mb_substr( $company_name, 0, 34 ),
+                'AddressLine1' => mb_substr( $address_1, 0, 63 ),
+                'AddressLine2' => mb_substr( $address_2, 0, 63 ),
+                'City'         => mb_substr( $city, 0, 31 ),
+                'County'       => mb_substr( $county ?: $city, 0, 31 ),
+                'PostalCode'   => $postcode,
+                'CountryCode'  => $country,
+                'Instructions' => mb_substr( $instructions, 0, 100 ),
+                'Contact'      => array(
+                    'PersonName'  => mb_substr( $person_name, 0, 34 ),
+                    'PhoneNumber' => $order->get_billing_phone(),
+                    'Email'       => $order->get_billing_email(),
+                ),
+            ),
+            'ShipmentDetails' => array(
+                'NumberOfPieces'     => $num_pieces,
+                'TotalWeight'        => round( $total_weight, 2 ),
+                'ProductDescription' => mb_substr( $prod_desc, 0, 50 ),
+                'Items'              => array(
+                    'Item' => $items_array,
+                ),
+            ),
+        );
+
+        if ( $location['key'] === 'loc2' && isset( $location['collection']['address1'], $location['collection']['postcode'] ) && $location['collection']['address1'] !== '' && $location['collection']['postcode'] !== '' ) {
+            $collection = $location['collection'];
+            $apc_order['Collection'] = array(
+                'CompanyName'  => mb_substr( $collection['company'], 0, 34 ),
+                'AddressLine1' => mb_substr( $collection['address1'], 0, 63 ),
+                'City'         => mb_substr( $collection['city'], 0, 31 ),
+                'PostalCode'   => $collection['postcode'],
+                'CountryCode'  => 'GB',
+            );
+        }
+
         $payload = array(
             'Orders' => array(
-                'Order' => array(
-                    array(
-                        'CollectionDate' => date( 'd/m/Y' ),
-                        'ServiceCode'    => $service,
-                        'Reference'      => $apc_reference,
-                        'Delivery'       => array(
-                            'CompanyName'  => mb_substr( $company_name, 0, 34 ),
-                            'AddressLine1' => mb_substr( $address_1, 0, 63 ),
-                            'AddressLine2' => mb_substr( $address_2, 0, 63 ),
-                            'City'         => mb_substr( $city, 0, 31 ),
-                            'County'       => mb_substr( $county ?: $city, 0, 31 ),
-                            'PostalCode'   => $postcode,
-                            'CountryCode'  => $country,
-                            'Instructions' => mb_substr( $instructions, 0, 100 ),
-                            'Contact'      => array(
-                                'PersonName'  => mb_substr( $person_name, 0, 34 ),
-                                'PhoneNumber' => $order->get_billing_phone(),
-                                'Email'       => $order->get_billing_email(),
-                            ),
-                        ),
-                        'ShipmentDetails' => array(
-                            'NumberOfPieces'     => $num_pieces,
-                            'TotalWeight'        => round( $total_weight, 2 ),
-                            'ProductDescription' => mb_substr( $prod_desc, 0, 50 ),
-                            'Items'              => array(
-                                'Item' => $items_array,
-                            ),
-                        ),
-                    ),
-                ),
+                'Order' => array( $apc_order ),
             ),
         );
 
@@ -1429,6 +1951,9 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             if ( $apc_order_id ) {
                 $order->update_meta_data( '_apc_order_id', $apc_order_id );
             }
+            $order->update_meta_data( '_apc_location', $location['key'] );
+            $order->update_meta_data( '_apc_parcel_count', $num_pieces );
+            $order->delete_meta_data( '_apc_labels_emailed_to' );
             if ( $waybill ) {
                 $order->update_meta_data( '_apc_consignment_number', wcfh_normalize_waybill( $waybill ) );
             }
@@ -1447,7 +1972,8 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             $tracking_url = sprintf( 'https://apc-overnight.com/receiving-a-parcel/tracking?track=%s&postcode=%s', rawurlencode( $tracking_ref ), $clean_pc );
 
             $order->add_order_note( sprintf(
-                'APC Hypaship consignment booked (%d box(es), %.1f kg | Ref: %s | Waybill: %s | OrderId: %s | Product: %s | Instructions: %s).',
+                'APC Hypaship consignment booked via %s (%d box(es), %.1f kg | Ref: %s | Waybill: %s | OrderId: %s | Product: %s | Instructions: %s).',
+                $location_name,
                 $num_pieces,
                 $total_weight,
                 $apc_reference,
@@ -1479,9 +2005,10 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             );
 
             $results[] = sprintf(
-                'Order #%s: <strong>Booked%s!</strong> (%d box(es), %skg) | Ref: <code>%s</code> | Waybill: <strong>%s</strong> — <a href="%s" target="_blank" class="button button-small" style="margin-left:6px;">🖨️ Single Label</a>',
+                'Order #%s: <strong>Booked%s!</strong> via %s (%d box(es), %skg) | Ref: <code>%s</code> | Waybill: <strong>%s</strong> — <a href="%s" target="_blank" class="button button-small" style="margin-left:6px;">🖨️ Single Label</a>',
                 $order->get_order_number(),
                 $completed_note,
+                esc_html( $location_name ),
                 $num_pieces,
                 round( $total_weight, 1 ),
                 esc_html( $apc_reference ),
@@ -1511,7 +2038,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         );
     }
 
-    return '<strong>APC Hypaship Results:</strong><br>• ' . implode( '<br>• ', $results ) . $batch_banner;
+    return sprintf( '<strong>APC Hypaship Results (%s):</strong><br>• ', esc_html( $location_name ) ) . implode( '<br>• ', $results ) . $batch_banner;
 }
 
 // 8. AJAX Handler: Cancel APC Hypaship Consignment
@@ -1547,16 +2074,12 @@ function wcfh_ajax_cancel_apc_consignment() {
         wp_send_json_error( array( 'message' => 'No active APC consignment or Order ID was found on this order.' ), 400 );
     }
 
-    $endpoint = rtrim( trim( (string) get_option( 'wcfh_apc_endpoint', '' ) ), '/' );
-    if ( $endpoint === '' ) {
-        wp_send_json_error( array( 'message' => 'APC Hypaship API URL is missing in WooCommerce → Fulfillment Settings.' ), 400 );
-    }
-
-    $username = get_option( 'wcfh_apc_username', 'peter@henleyfan.com' );
-    $password = get_option( 'wcfh_apc_password', '' );
-
-    if ( empty( $password ) ) {
-        wp_send_json_error( array( 'message' => 'APC Hypaship password is missing. Please configure it in WooCommerce → Fulfillment Settings.' ), 400 );
+    $location = wcfh_get_apc_location_config( $order->get_meta( '_apc_location' ) ?: 'loc1' );
+    $endpoint = $location['endpoint'];
+    $username = $location['username'];
+    $password = $location['password'];
+    if ( $endpoint === '' || empty( $password ) ) {
+        wp_send_json_error( array( 'message' => sprintf( 'APC Hypaship endpoint or password is missing for %s. Please configure it in WooCommerce → Fulfillment Settings.', $location['name'] ) ), 400 );
     }
 
     $auth_hdr = 'Basic ' . base64_encode( $username . ':' . $password );
@@ -1709,17 +2232,6 @@ function wcfh_ajax_sync_apc_statuses() {
         wp_send_json_error( array( 'message' => 'Security check failed. Reload the page and try again.' ), 403 );
     }
 
-    $endpoint = rtrim( trim( (string) get_option( 'wcfh_apc_endpoint', '' ) ), '/' );
-    $username = get_option( 'wcfh_apc_username', 'peter@henleyfan.com' );
-    $password = get_option( 'wcfh_apc_password', '' );
-
-    if ( $endpoint === '' || $password === '' ) {
-        wp_send_json_error( array( 'message' => 'APC Hypaship API URL or password is missing in Fulfillment Settings.' ), 400 );
-    }
-
-    $auth_hdr = 'Basic ' . base64_encode( $username . ':' . $password );
-    $headers  = array( 'remote-user' => $auth_hdr, 'Accept' => 'application/json' );
-
     $active_orders = wc_get_orders( array(
         'type'       => 'shop_order',
         'status'     => array( 'wc-processing', 'wc-completed' ),
@@ -1731,9 +2243,8 @@ function wcfh_ajax_sync_apc_statuses() {
         ),
     ) );
 
-    $checked    = 0;
-    $cancelled  = array();
-    $debug_info = array();
+    $checked   = 0;
+    $cancelled = array();
 
     foreach ( $active_orders as $order ) {
         if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) ) {
@@ -1745,18 +2256,28 @@ function wcfh_ajax_sync_apc_statuses() {
             continue;
         }
 
+        $location = wcfh_get_apc_location_config( $order->get_meta( '_apc_location' ) ?: 'loc1' );
+        if ( $location['endpoint'] === '' || $location['password'] === '' ) {
+            wp_send_json_error( array(
+                'message' => sprintf( 'APC Hypaship endpoint or password is missing for %s. Please configure it in Fulfillment Settings.', $location['name'] ),
+            ), 400 );
+        }
+        $headers = array(
+            'remote-user' => 'Basic ' . base64_encode( $location['username'] . ':' . $location['password'] ),
+            'Accept'      => 'application/json',
+        );
+
         $checked++;
         $lookup_urls = array();
         if ( $apc_oid !== '' ) {
-            $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( $apc_oid ) . '.json';
+            $lookup_urls[] = $location['endpoint'] . '/Orders/' . rawurlencode( $apc_oid ) . '.json';
         }
         if ( $apc_con !== '' ) {
             $norm = wcfh_normalize_waybill( $apc_con );
-            $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( $norm ) . '.json?searchtype=CarrierWaybill';
+            $lookup_urls[] = $location['endpoint'] . '/Orders/' . rawurlencode( $norm ) . '.json?searchtype=CarrierWaybill';
         }
 
         $is_cancelled_in_apc = false;
-        $sample_reply        = '';
 
         foreach ( $lookup_urls as $url ) {
             $res = wp_remote_get( $url, array( 'headers' => $headers, 'timeout' => 20 ) );
@@ -1768,17 +2289,6 @@ function wcfh_ajax_sync_apc_statuses() {
             $body = wp_remote_retrieve_body( $res );
             $data = json_decode( $body, true );
 
-            if ( is_array( $data ) && $sample_reply === '' ) {
-                $status_pairs = array();
-                $it_dbg = new RecursiveIteratorIterator( new RecursiveArrayIterator( $data ) );
-                foreach ( $it_dbg as $dk => $dv ) {
-                    if ( is_scalar( $dv ) && preg_match( '/status|state|code|desc|cancel|manifest/i', (string) $dk ) ) {
-                        $status_pairs[] = $dk . '=' . $dv;
-                    }
-                }
-                $sample_reply = '#' . $order->get_order_number() . ': ' . ( ! empty( $status_pairs ) ? implode( ', ', $status_pairs ) : substr( preg_replace( '/\s+/', ' ', trim( $body ) ), 0, 220 ) );
-            }
-
             if ( $code === 404 ) {
                 $is_cancelled_in_apc = true;
                 break;
@@ -1789,6 +2299,11 @@ function wcfh_ajax_sync_apc_statuses() {
                 foreach ( $it as $k => $v ) {
                     $kl = strtolower( (string) $k );
                     if ( $kl === 'code' && trim( (string) $v ) === '107' ) {
+                        $is_cancelled_in_apc = true;
+                        break 2;
+                    }
+                    // When cancelled in Hypaship, SegCode is zeroed out to 0
+                    if ( $kl === 'segcode' && is_scalar( $v ) && trim( (string) $v ) === '0' ) {
                         $is_cancelled_in_apc = true;
                         break 2;
                     }
@@ -1812,18 +2327,14 @@ function wcfh_ajax_sync_apc_statuses() {
             $order->add_order_note( sprintf( 'Detected manual cancellation of APC consignment %s via Fulfillment Hub sync.', $ref ) );
             $order->save();
             $cancelled[] = '#' . $order->get_order_number();
-        } elseif ( $sample_reply !== '' ) {
-            $debug_info[] = $sample_reply;
         }
     }
-
-    $msg = count( $cancelled ) > 0
-        ? sprintf( 'Checked %d active consignment(s). Flagged %d manually cancelled order(s): %s. Reloading...', $checked, count( $cancelled ), implode( ', ', $cancelled ) )
-        : sprintf( 'Checked %d active consignment(s) — status fields returned by APC: %s', $checked, implode( ' | ', $debug_info ) );
 
     wp_send_json_success( array(
         'checked'   => $checked,
         'cancelled' => $cancelled,
-        'message'   => $msg,
+        'message'   => count( $cancelled ) > 0
+            ? sprintf( 'Checked %d active consignment(s). Flagged %d manually cancelled order(s): %s. Reloading...', $checked, count( $cancelled ), implode( ', ', $cancelled ) )
+            : sprintf( 'Checked %d active consignment(s) in APC Hypaship — all are still active.', $checked ),
     ) );
 }
