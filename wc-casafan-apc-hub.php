@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.22.3
+ * Version: 2.22.4
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -93,29 +93,18 @@ function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
     return $config;
 }
 
-function wcfh_get_todays_labeled_orders() {
+function wcfh_get_todays_labeled_orders( $orders = null ) {
     $today         = current_time( 'Y-m-d' );
     $today_compact = current_time( 'Ymd' );
-    $orders        = wc_get_orders( array(
-        'type'       => 'shop_order',
-        'status'     => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
-        'limit'      => 250,
-        'orderby'    => 'date',
-        'order'      => 'DESC',
-        'meta_query' => array(
-            'relation' => 'OR',
-            array(
-                'relation' => 'AND',
-                array( 'key' => '_apc_consignment_number', 'compare' => 'EXISTS' ),
-                array( 'key' => '_apc_consignment_number', 'value' => '', 'compare' => '!=' ),
-            ),
-            array(
-                'relation' => 'AND',
-                array( 'key' => '_apc_order_id', 'compare' => 'EXISTS' ),
-                array( 'key' => '_apc_order_id', 'value' => '', 'compare' => '!=' ),
-            ),
-        ),
-    ) );
+    if ( $orders === null ) {
+        $orders = wc_get_orders( array(
+            'type'     => 'shop_order',
+            'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+            'limit'    => 60,
+            'orderby'  => 'date',
+            'order'    => 'DESC',
+        ) );
+    }
 
     $labeled_orders = array();
     foreach ( $orders as $order ) {
@@ -124,21 +113,18 @@ function wcfh_get_todays_labeled_orders() {
         }
 
         $booked_at = (string) $order->get_meta( '_apc_booked_at' );
+        $consignment = trim( (string) $order->get_meta( '_apc_consignment_number' ) );
+        $order_id    = trim( (string) $order->get_meta( '_apc_order_id' ) );
+        if ( $consignment === '' && $order_id === '' ) {
+            continue;
+        }
+
         if ( strpos( $booked_at, $today ) === 0 ) {
             $labeled_orders[] = $order;
             continue;
         }
 
-        if ( $booked_at !== '' ) {
-            continue;
-        }
-
-        $consignment = (string) $order->get_meta( '_apc_consignment_number' );
-        $date_modified = $order->get_date_modified();
-        if (
-            strpos( $consignment, $today_compact ) === 0
-            || ( $date_modified && $date_modified->date( 'Y-m-d' ) === $today )
-        ) {
+        if ( strpos( $consignment, $today_compact ) === 0 ) {
             $labeled_orders[] = $order;
         }
     }
@@ -943,21 +929,23 @@ function wcfh_render_dashboard_page() {
         $current_view = 'processing';
     }
 
-    $today_labeled_orders = wcfh_get_todays_labeled_orders();
+    $recent_orders = wc_get_orders( array(
+        'type'     => 'shop_order',
+        'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+        'limit'    => 60,
+        'orderby'  => 'date',
+        'order'    => 'DESC',
+    ) );
+    $today_labeled_orders = wcfh_get_todays_labeled_orders( $recent_orders );
     $today_labels_count   = count( $today_labeled_orders );
     if ( $current_view === 'today_labels' ) {
         $orders = $today_labeled_orders;
+    } elseif ( $current_view === 'all' ) {
+        $orders = $recent_orders;
     } else {
-        $query_statuses = ( $current_view === 'all' )
-            ? array( 'wc-processing', 'wc-completed', 'wc-on-hold' )
-            : array( 'wc-processing' );
-        $orders = wc_get_orders( array(
-            'type'    => 'shop_order',
-            'status'  => $query_statuses,
-            'limit'   => 100,
-            'orderby' => 'date',
-            'order'   => 'DESC',
-        ) );
+        $orders = array_values( array_filter( $recent_orders, function( $order ) {
+            return is_object( $order ) && ! is_a( $order, 'WC_Order_Refund' ) && $order->get_status() === 'processing';
+        } ) );
     }
 
     $next_po        = (int) get_option( 'wcfh_next_po_number', 2952 );
