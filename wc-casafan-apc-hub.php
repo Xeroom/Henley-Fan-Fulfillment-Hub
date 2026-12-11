@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.20.1
+ * Version: 2.20.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -1731,8 +1731,9 @@ function wcfh_ajax_sync_apc_statuses() {
         ),
     ) );
 
-    $checked   = 0;
-    $cancelled = array();
+    $checked    = 0;
+    $cancelled  = array();
+    $debug_info = array();
 
     foreach ( $active_orders as $order ) {
         if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) ) {
@@ -1745,14 +1746,19 @@ function wcfh_ajax_sync_apc_statuses() {
         }
 
         $checked++;
-        $is_cancelled_in_apc = false;
         $lookup_urls = array();
         if ( $apc_oid !== '' ) {
+            $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( $apc_oid ) . '/Status.json';
             $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( $apc_oid ) . '.json';
         }
         if ( $apc_con !== '' ) {
-            $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( wcfh_normalize_waybill( $apc_con ) ) . '.json?searchtype=CarrierWaybill';
+            $norm = wcfh_normalize_waybill( $apc_con );
+            $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( $norm ) . '/Status.json?searchtype=CarrierWaybill';
+            $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( $norm ) . '.json?searchtype=CarrierWaybill';
         }
+
+        $is_cancelled_in_apc = false;
+        $sample_reply        = '';
 
         foreach ( $lookup_urls as $url ) {
             $res = wp_remote_get( $url, array( 'headers' => $headers, 'timeout' => 20 ) );
@@ -1763,6 +1769,10 @@ function wcfh_ajax_sync_apc_statuses() {
             $code = wp_remote_retrieve_response_code( $res );
             $body = wp_remote_retrieve_body( $res );
             $data = json_decode( $body, true );
+
+            if ( $sample_reply === '' && trim( $body ) !== '' ) {
+                $sample_reply = '#' . $order->get_order_number() . ' (' . basename( parse_url( $url, PHP_URL_PATH ) ) . ' HTTP ' . $code . '): ' . substr( preg_replace( '/\s+/', ' ', trim( $body ) ), 0, 220 );
+            }
 
             if ( $code === 404 ) {
                 $is_cancelled_in_apc = true;
@@ -1797,14 +1807,18 @@ function wcfh_ajax_sync_apc_statuses() {
             $order->add_order_note( sprintf( 'Detected manual cancellation of APC consignment %s via Fulfillment Hub sync.', $ref ) );
             $order->save();
             $cancelled[] = '#' . $order->get_order_number();
+        } elseif ( $sample_reply !== '' ) {
+            $debug_info[] = $sample_reply;
         }
     }
+
+    $msg = count( $cancelled ) > 0
+        ? sprintf( 'Checked %d active consignment(s). Flagged %d manually cancelled order(s): %s. Reloading...', $checked, count( $cancelled ), implode( ', ', $cancelled ) )
+        : sprintf( 'Checked %d active consignment(s) in APC Hypaship — none matched cancel keywords. Raw APC replies: %s', $checked, implode( ' | ', $debug_info ) );
 
     wp_send_json_success( array(
         'checked'   => $checked,
         'cancelled' => $cancelled,
-        'message'   => count( $cancelled ) > 0
-            ? sprintf( 'Checked %d active consignment(s). Flagged %d manually cancelled order(s): %s. Reloading...', $checked, count( $cancelled ), implode( ', ', $cancelled ) )
-            : sprintf( 'Checked %d active consignment(s) in APC Hypaship — all are still active.', $checked ),
+        'message'   => $msg,
     ) );
 }
