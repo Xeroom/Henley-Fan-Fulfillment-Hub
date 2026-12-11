@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.21.0
+ * Version: 2.22.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -17,8 +17,8 @@ add_action( 'admin_menu', 'wcfh_register_admin_menus' );
 function wcfh_register_admin_menus() {
     add_submenu_page(
         'woocommerce',
-        'Casafan & APC Fulfillment',
-        'Casafan & APC Hub',
+        'Henley Fan Fulfillment Hub',
+        'Henley Fan Fulfillment Hub',
         'manage_woocommerce',
         'wc-casafan-apc-hub',
         'wcfh_render_dashboard_page'
@@ -91,6 +91,66 @@ function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
     }
 
     return $config;
+}
+
+function wcfh_get_todays_labeled_orders() {
+    $today         = current_time( 'Y-m-d' );
+    $today_compact = current_time( 'Ymd' );
+    $orders        = wc_get_orders( array(
+        'type'       => 'shop_order',
+        'status'     => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+        'limit'      => 250,
+        'orderby'    => 'date',
+        'order'      => 'DESC',
+        'meta_query' => array(
+            'relation' => 'OR',
+            array(
+                'relation' => 'AND',
+                array( 'key' => '_apc_consignment_number', 'compare' => 'EXISTS' ),
+                array( 'key' => '_apc_consignment_number', 'value' => '', 'compare' => '!=' ),
+            ),
+            array(
+                'relation' => 'AND',
+                array( 'key' => '_apc_order_id', 'compare' => 'EXISTS' ),
+                array( 'key' => '_apc_order_id', 'value' => '', 'compare' => '!=' ),
+            ),
+        ),
+    ) );
+
+    $labeled_orders = array();
+    foreach ( $orders as $order ) {
+        if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) ) {
+            continue;
+        }
+
+        $booked_at = (string) $order->get_meta( '_apc_booked_at' );
+        if ( strpos( $booked_at, $today ) === 0 ) {
+            $labeled_orders[] = $order;
+            continue;
+        }
+
+        if ( $booked_at !== '' ) {
+            continue;
+        }
+
+        $consignment = (string) $order->get_meta( '_apc_consignment_number' );
+        $date_modified = $order->get_date_modified();
+        if (
+            strpos( $consignment, $today_compact ) === 0
+            || ( $date_modified && $date_modified->date( 'Y-m-d' ) === $today )
+        ) {
+            $labeled_orders[] = $order;
+        }
+    }
+
+    usort( $labeled_orders, function( $order_a, $order_b ) {
+        return strcmp(
+            (string) $order_b->get_meta( '_apc_booked_at' ),
+            (string) $order_a->get_meta( '_apc_booked_at' )
+        );
+    } );
+
+    return $labeled_orders;
 }
 
 // 3. Render Settings Page
@@ -231,28 +291,24 @@ function wcfh_normalize_waybill( $raw_waybill ) {
 }
 
 // Helper: Build Default Delivery Instructions
-function wcfh_build_delivery_instructions( $order, $override_text = null ) {
-    if ( $override_text !== null && trim( (string) $override_text ) !== '' ) {
-        return mb_substr( trim( preg_replace( '/\s+/', ' ', (string) $override_text ) ), 0, 100 );
+function wcfh_build_delivery_instructions( $order, $override = null ) {
+    if ( $override !== null ) {
+        return mb_substr( trim( (string) $override ), 0, 100 );
     }
 
-    $parts = array();
+    $required_text = 'DO NOT LEAVE WITH NEIGHBOUR';
+    $note = trim( preg_replace( '/\s+/', ' ', wp_strip_all_tags( (string) $order->get_customer_note() ) ) );
+    $note = preg_replace( '/(?:\s*[-–—]\s*)?' . preg_quote( $required_text, '/' ) . '(?:\s*[-–—]\s*)?/i', ' ', $note );
+    $note = trim( preg_replace( '/\s+/', ' ', $note ), " \t\n\r\0\x0B-–—" );
 
-    $customer_note = trim( preg_replace( '/\s+/', ' ', (string) $order->get_customer_note() ) );
-    if ( $customer_note !== '' ) {
-        $parts[] = $customer_note;
+    if ( $note === '' ) {
+        return $required_text;
     }
 
-    $phone = trim( (string) $order->get_billing_phone() );
-    if ( $phone === '' && method_exists( $order, 'get_shipping_phone' ) ) {
-        $phone = trim( (string) $order->get_shipping_phone() );
-    }
-    if ( $phone !== '' ) {
-        $parts[] = 'Tel ' . $phone;
-    }
+    $suffix = ' - ' . $required_text;
+    $note   = rtrim( mb_substr( $note, 0, 100 - mb_strlen( $suffix ) ) );
 
-    $combined = implode( ' - ', $parts );
-    return mb_substr( $combined, 0, 100 );
+    return $note . $suffix;
 }
 
 // Helper: Fetch & Cache Single Order Zebra PDF Base64 from APC Hypaship
@@ -879,19 +935,30 @@ function wcfh_render_dashboard_page() {
         }
     }
 
-    // View filter: 'processing' (default) vs 'all_recent'
-    $view_mode = isset( $_GET['view'] ) ? sanitize_text_field( $_GET['view'] ) : 'processing';
-    $query_statuses = ( $view_mode === 'all_recent' )
-        ? array( 'wc-processing', 'wc-completed', 'wc-on-hold' )
-        : array( 'wc-processing' );
+    $current_view = isset( $_GET['view'] ) ? sanitize_key( $_GET['view'] ) : 'processing';
+    if ( $current_view === 'all_recent' ) {
+        $current_view = 'all';
+    }
+    if ( ! in_array( $current_view, array( 'processing', 'all', 'today_labels' ), true ) ) {
+        $current_view = 'processing';
+    }
 
-    $orders = wc_get_orders( array(
-        'type'    => 'shop_order',
-        'status'  => $query_statuses,
-        'limit'   => 100,
-        'orderby' => 'date',
-        'order'   => 'DESC',
-    ) );
+    $today_labeled_orders = wcfh_get_todays_labeled_orders();
+    $today_labels_count   = count( $today_labeled_orders );
+    if ( $current_view === 'today_labels' ) {
+        $orders = $today_labeled_orders;
+    } else {
+        $query_statuses = ( $current_view === 'all' )
+            ? array( 'wc-processing', 'wc-completed', 'wc-on-hold' )
+            : array( 'wc-processing' );
+        $orders = wc_get_orders( array(
+            'type'    => 'shop_order',
+            'status'  => $query_statuses,
+            'limit'   => 100,
+            'orderby' => 'date',
+            'order'   => 'DESC',
+        ) );
+    }
 
     $next_po        = (int) get_option( 'wcfh_next_po_number', 2952 );
     $casafan_email  = get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' );
@@ -899,7 +966,7 @@ function wcfh_render_dashboard_page() {
     $base_page_url  = admin_url( 'admin.php?page=wc-casafan-apc-hub' );
     ?>
     <div class="wrap">
-        <h1 class="wp-heading-inline">Casafan &amp; APC Hypaship Fulfillment Hub</h1>
+        <h1 class="wp-heading-inline">Henley Fan Fulfillment Hub</h1>
         <p>Select orders below to email sequential <strong>Casafan POs</strong> (Next: <code>Casafan PO <?php echo esc_html( $next_po ); ?></code> to <code><?php echo esc_html( $casafan_email ); ?></code>) or generate <strong>APC Hypaship Labels</strong>.</p>
 
         <?php if ( ! empty( $notice_message ) ) : ?>
@@ -914,19 +981,25 @@ function wcfh_render_dashboard_page() {
         <ul class="subsubsub" style="margin-bottom: 10px;">
             <li>
                 <a href="<?php echo esc_url( add_query_arg( 'view', 'processing', $base_page_url ) ); ?>"
-                   class="<?php echo $view_mode === 'processing' ? 'current' : ''; ?>">
+                   class="<?php echo $current_view === 'processing' ? 'current' : ''; ?>">
                     Processing Orders
                 </a> |
             </li>
             <li>
-                <a href="<?php echo esc_url( add_query_arg( 'view', 'all_recent', $base_page_url ) ); ?>"
-                   class="<?php echo $view_mode === 'all_recent' ? 'current' : ''; ?>">
+                <a href="<?php echo esc_url( add_query_arg( 'view', 'all', $base_page_url ) ); ?>"
+                   class="<?php echo $current_view === 'all' ? 'current' : ''; ?>">
                     All Recent Orders (Processing, Completed &amp; On-Hold)
+                </a> |
+            </li>
+            <li>
+                <a href="<?php echo esc_url( add_query_arg( 'view', 'today_labels', $base_page_url ) ); ?>"
+                   class="<?php echo $current_view === 'today_labels' ? 'current' : ''; ?>">
+                   Today's Processed Labels (<?php echo esc_html( $today_labels_count ); ?>)
                 </a>
             </li>
         </ul>
 
-        <form method="post" id="wcfh-main-form">
+        <form method="post" action="<?php echo esc_url( add_query_arg( 'view', $current_view, $base_page_url ) ); ?>" id="wcfh-main-form">
             <?php wp_nonce_field( 'wcfh_bulk_action_nonce' ); ?>
 
             <!-- Action Buttons Bar -->
@@ -1025,7 +1098,7 @@ function wcfh_render_dashboard_page() {
                 <tbody>
                     <?php if ( empty( $orders ) ) : ?>
                         <tr>
-                            <td colspan="11">No orders found in this view.</td>
+                            <td colspan="11"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
                         </tr>
                     <?php else : ?>
                         <?php foreach ( $orders as $order ) :
@@ -1957,6 +2030,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             if ( $waybill ) {
                 $order->update_meta_data( '_apc_consignment_number', wcfh_normalize_waybill( $waybill ) );
             }
+            $order->update_meta_data( '_apc_booked_at', current_time( 'mysql' ) );
             if ( $base64_label ) {
                 $order->update_meta_data( '_apc_label_base64', $base64_label );
             }
@@ -2184,6 +2258,7 @@ function wcfh_ajax_cancel_apc_consignment() {
     $cancelled_ref = $apc_consignment ?: ( $apc_order_id ?: $wc_order_number );
     $order->delete_meta_data( '_apc_consignment_number' );
     $order->delete_meta_data( '_apc_order_id' );
+    $order->delete_meta_data( '_apc_booked_at' );
     $order->delete_meta_data( '_apc_label_base64' );
     $order->update_meta_data( '_apc_last_cancelled_consignment', $cancelled_ref );
     $order->update_meta_data( '_apc_cancelled_at', current_time( 'mysql' ) );
@@ -2321,6 +2396,7 @@ function wcfh_ajax_sync_apc_statuses() {
             $ref = $apc_con ?: $apc_oid;
             $order->delete_meta_data( '_apc_consignment_number' );
             $order->delete_meta_data( '_apc_order_id' );
+            $order->delete_meta_data( '_apc_booked_at' );
             $order->delete_meta_data( '_apc_label_base64' );
             $order->update_meta_data( '_apc_last_cancelled_consignment', $ref );
             $order->update_meta_data( '_apc_cancelled_at', current_time( 'mysql' ) );
