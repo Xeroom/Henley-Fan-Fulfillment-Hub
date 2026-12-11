@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.20.0
+ * Version: 2.20.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -1745,31 +1745,44 @@ function wcfh_ajax_sync_apc_statuses() {
         }
 
         $checked++;
-        $lookup_url = $apc_oid !== ''
-            ? $endpoint . '/Orders/' . rawurlencode( $apc_oid ) . '.json'
-            : $endpoint . '/Orders/' . rawurlencode( wcfh_normalize_waybill( $apc_con ) ) . '.json?searchtype=CarrierWaybill';
-
-        $res = wp_remote_get( $lookup_url, array( 'headers' => $headers, 'timeout' => 20 ) );
-        if ( is_wp_error( $res ) ) {
-            continue;
+        $is_cancelled_in_apc = false;
+        $lookup_urls = array();
+        if ( $apc_oid !== '' ) {
+            $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( $apc_oid ) . '.json';
+        }
+        if ( $apc_con !== '' ) {
+            $lookup_urls[] = $endpoint . '/Orders/' . rawurlencode( wcfh_normalize_waybill( $apc_con ) ) . '.json?searchtype=CarrierWaybill';
         }
 
-        $code = wp_remote_retrieve_response_code( $res );
-        $body = wp_remote_retrieve_body( $res );
-        $data = json_decode( $body, true );
+        foreach ( $lookup_urls as $url ) {
+            $res = wp_remote_get( $url, array( 'headers' => $headers, 'timeout' => 20 ) );
+            if ( is_wp_error( $res ) ) {
+                continue;
+            }
 
-        $is_cancelled_in_apc = false;
-        if ( $code === 404 ) {
-            $is_cancelled_in_apc = true;
-        } elseif ( is_array( $data ) ) {
-            $it = new RecursiveIteratorIterator( new RecursiveArrayIterator( $data ) );
-            foreach ( $it as $k => $v ) {
-                $kl = strtolower( (string) $k );
-                if ( $kl === 'code' && trim( (string) $v ) === '107' ) {
-                    $is_cancelled_in_apc = true;
-                }
-                if ( in_array( $kl, array( 'status', 'orderstatus', 'description' ), true ) && is_string( $v ) && stripos( $v, 'cancel' ) !== false ) {
-                    $is_cancelled_in_apc = true;
+            $code = wp_remote_retrieve_response_code( $res );
+            $body = wp_remote_retrieve_body( $res );
+            $data = json_decode( $body, true );
+
+            if ( $code === 404 ) {
+                $is_cancelled_in_apc = true;
+                break;
+            }
+
+            if ( is_array( $data ) ) {
+                $it = new RecursiveIteratorIterator( new RecursiveArrayIterator( $data ) );
+                foreach ( $it as $k => $v ) {
+                    $kl = strtolower( (string) $k );
+                    if ( $kl === 'code' && trim( (string) $v ) === '107' ) {
+                        $is_cancelled_in_apc = true;
+                        break 2;
+                    }
+                    if ( is_string( $v ) && ! in_array( $kl, array( 'instructions', 'addressline1', 'addressline2', 'companyname', 'personname', 'reference', 'productdescription' ), true ) ) {
+                        if ( stripos( $v, 'cancel' ) !== false ) {
+                            $is_cancelled_in_apc = true;
+                            break 2;
+                        }
+                    }
                 }
             }
         }
