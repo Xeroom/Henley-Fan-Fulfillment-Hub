@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.25.0
+ * Version: 2.25.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1425,6 +1425,49 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
     return array( 'message' => $message );
 }
 
+// Stream delivery note PDFs before WordPress sends any admin HTML
+add_action( 'admin_init', 'wcfh_maybe_download_delivery_notes', 5 );
+function wcfh_maybe_download_delivery_notes() {
+    if ( ! isset( $_POST['wcfh_action'] ) || $_POST['wcfh_action'] !== 'download_delivery_notes' ) {
+        return;
+    }
+    if ( ! isset( $_GET['page'] ) || sanitize_key( wp_unslash( $_GET['page'] ) ) !== 'wc-casafan-apc-hub' ) {
+        return;
+    }
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! class_exists( 'WooCommerce' ) ) {
+        wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
+    }
+    check_admin_referer( 'wcfh_bulk_action_nonce' );
+
+    $order_ids = isset( $_POST['order_ids'] ) ? array_map( 'absint', (array) $_POST['order_ids'] ) : array();
+    if ( empty( $order_ids ) ) {
+        wp_die( 'Please select at least one order using the checkboxes on the left.', '', array( 'back_link' => true ) );
+    }
+    $target = isset( $_POST['wcfh_despatch_target'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_despatch_target'] ) ) : '';
+    $result = wcfh_prepare_delivery_notes(
+        $order_ids,
+        isset( $_POST['dn_items'] ) ? wp_unslash( (array) $_POST['dn_items'] ) : array(),
+        isset( $_POST['delivery_instructions'] ) ? (array) $_POST['delivery_instructions'] : array(),
+        isset( $_POST['po_number'] ) ? (array) $_POST['po_number'] : array(),
+        isset( $_POST['xero_invoice'] ) ? (array) $_POST['xero_invoice'] : array(),
+        $target,
+        false
+    );
+    if ( is_wp_error( $result ) ) {
+        wp_die( esc_html( $result->get_error_message() ), '', array( 'back_link' => true ) );
+    }
+
+    $pdf_binary = $result['pdf'];
+    while ( ob_get_level() > 0 ) {
+        ob_end_clean();
+    }
+    header( 'Content-Type: application/pdf' );
+    header( 'Content-Disposition: inline; filename="Delivery-Notes.pdf"' );
+    header( 'Content-Length: ' . strlen( $pdf_binary ) );
+    echo $pdf_binary;
+    exit;
+}
+
 // 5. Render Main Fulfillment Hub Dashboard
 function wcfh_render_dashboard_page() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
@@ -1473,16 +1516,12 @@ function wcfh_render_dashboard_page() {
             $notice_type    = 'error';
         } elseif ( in_array( $action, array( 'email_delivery_notes', 'download_delivery_notes' ), true ) ) {
             $target = isset( $_POST['wcfh_despatch_target'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_despatch_target'] ) ) : '';
-            $result = wcfh_prepare_delivery_notes( $order_ids, $dn_items, $delivery_notes, $po_numbers, $xero_invoices, $target, $action === 'email_delivery_notes' );
+            $result = $action === 'download_delivery_notes'
+                ? new WP_Error( 'wcfh_dn_download_late', 'The delivery note PDF could not be streamed. Please try again.' )
+                : wcfh_prepare_delivery_notes( $order_ids, $dn_items, $delivery_notes, $po_numbers, $xero_invoices, $target, true );
             if ( is_wp_error( $result ) ) {
                 $notice_message = $result->get_error_message();
                 $notice_type    = 'error';
-            } elseif ( $action === 'download_delivery_notes' ) {
-                header( 'Content-Type: application/pdf' );
-                header( 'Content-Disposition: inline; filename="Henley-Fan-Delivery-Notes.pdf"' );
-                header( 'Content-Length: ' . strlen( $result['pdf'] ) );
-                echo $result['pdf'];
-                exit;
             } else {
                 $notice_message = $result['message'];
             }
