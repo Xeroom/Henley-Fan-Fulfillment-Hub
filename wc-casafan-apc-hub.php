@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.25.1
+ * Version: 2.25.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.2';
 }
 
 function wcfh_get_saved_github_token() {
@@ -236,6 +236,11 @@ function wcfh_register_settings() {
     register_setting( 'wcfh_settings_group', 'wcfh_apc_default_length', array( 'sanitize_callback' => 'absint', 'default' => 40 ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_default_width', array( 'sanitize_callback' => 'absint', 'default' => 40 ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_default_height', array( 'sanitize_callback' => 'absint', 'default' => 30 ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_dn_logo_url', array( 'sanitize_callback' => 'esc_url_raw', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_dn_company_name', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'The Henley Fan Company Ltd' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_dn_company_address', array( 'sanitize_callback' => 'sanitize_textarea_field', 'default' => "Unit 1, 22 Harrison Close\nTwyford, Berkshire, RG10 0LL" ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_dn_company_phone', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '01256 636 509' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_dn_company_web', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'www.henleyfan.com' ) );
 }
 
 function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
@@ -351,6 +356,7 @@ function wcfh_render_settings_page() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
         return;
     }
+    wp_enqueue_media();
     ?>
     <div class="wrap">
         <h1>Casafan &amp; APC Hypaship Fulfillment Settings</h1>
@@ -471,8 +477,42 @@ function wcfh_render_settings_page() {
                         H: <input type="number" min="1" name="wcfh_apc_default_height" value="<?php echo esc_attr( get_option( 'wcfh_apc_default_height', 30 ) ); ?>" class="small-text" /> cm
                     </td>
                 </tr>
+                <tr>
+                    <th scope="row">Delivery Note Logo</th>
+                    <td>
+                        <input type="url" id="wcfh_dn_logo_url" name="wcfh_dn_logo_url" value="<?php echo esc_attr( get_option( 'wcfh_dn_logo_url', '' ) ); ?>" class="regular-text" placeholder="https://" />
+                        <button type="button" class="button" id="wcfh-dn-logo-select">Select/Upload Logo</button>
+                        <p class="description">PNG or JPG. Leave blank to print the built-in green and gold Henley Fan emblem.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Delivery Note Company Name</th>
+                    <td><input type="text" name="wcfh_dn_company_name" value="<?php echo esc_attr( get_option( 'wcfh_dn_company_name', 'The Henley Fan Company Ltd' ) ); ?>" class="regular-text" /></td>
+                </tr>
+                <tr>
+                    <th scope="row">Delivery Note Company Address</th>
+                    <td><textarea name="wcfh_dn_company_address" rows="2" class="large-text"><?php echo esc_textarea( get_option( 'wcfh_dn_company_address', "Unit 1, 22 Harrison Close\nTwyford, Berkshire, RG10 0LL" ) ); ?></textarea></td>
+                </tr>
+                <tr>
+                    <th scope="row">Delivery Note Phone</th>
+                    <td><input type="text" name="wcfh_dn_company_phone" value="<?php echo esc_attr( get_option( 'wcfh_dn_company_phone', '01256 636 509' ) ); ?>" class="regular-text" /></td>
+                </tr>
+                <tr>
+                    <th scope="row">Delivery Note Website</th>
+                    <td><input type="text" name="wcfh_dn_company_web" value="<?php echo esc_attr( get_option( 'wcfh_dn_company_web', 'www.henleyfan.com' ) ); ?>" class="regular-text" /></td>
+                </tr>
             </table>
             <?php submit_button(); ?>
+            <script>
+            jQuery(function($){
+                $('#wcfh-dn-logo-select').on('click', function(e){
+                    e.preventDefault();
+                    var frame = wp.media({ title: 'Select Delivery Note Logo', library: { type: 'image' }, multiple: false });
+                    frame.on('select', function(){ $('#wcfh_dn_logo_url').val(frame.state().get('selection').first().toJSON().url); });
+                    frame.open();
+                });
+            });
+            </script>
         </form>
     </div>
     <?php
@@ -1087,11 +1127,113 @@ function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
     );
 }
 
+function wcfh_get_dn_branding() {
+    return array(
+        'logo_url' => trim( (string) get_option( 'wcfh_dn_logo_url', '' ) ),
+        'name'     => (string) get_option( 'wcfh_dn_company_name', 'The Henley Fan Company Ltd' ),
+        'address'  => (string) get_option( 'wcfh_dn_company_address', "Unit 1, 22 Harrison Close\nTwyford, Berkshire, RG10 0LL" ),
+        'phone'    => (string) get_option( 'wcfh_dn_company_phone', '01256 636 509' ),
+        'web'      => (string) get_option( 'wcfh_dn_company_web', 'www.henleyfan.com' ),
+    );
+}
+
+// Returns array( jpeg_bytes, width, height ) or null when the logo is unset/unusable.
+function wcfh_dn_load_logo_jpeg( $logo_url ) {
+    if ( $logo_url === '' ) {
+        return null;
+    }
+    $bytes   = '';
+    $uploads = wp_get_upload_dir();
+    if ( ! empty( $uploads['baseurl'] ) && strpos( $logo_url, $uploads['baseurl'] ) === 0 ) {
+        $file = wp_normalize_path( $uploads['basedir'] . substr( $logo_url, strlen( $uploads['baseurl'] ) ) );
+        if ( strpos( $file, '..' ) === false && is_readable( $file ) ) {
+            $bytes = (string) file_get_contents( $file );
+        }
+    }
+    if ( $bytes === '' ) {
+        $response = wp_remote_get( esc_url_raw( $logo_url ), array( 'timeout' => 15 ) );
+        if ( ! is_wp_error( $response ) && wp_remote_retrieve_response_code( $response ) === 200 ) {
+            $bytes = (string) wp_remote_retrieve_body( $response );
+        }
+    }
+    if ( $bytes === '' ) {
+        return null;
+    }
+    $info = @getimagesizefromstring( $bytes );
+    if ( ! $info ) {
+        return null;
+    }
+    // Plain RGB/greyscale JPEGs can be embedded as-is.
+    if ( $info[2] === IMAGETYPE_JPEG && in_array( isset( $info['channels'] ) ? $info['channels'] : 3, array( 3 ), true ) ) {
+        return array( $bytes, (int) $info[0], (int) $info[1] );
+    }
+    if ( ! function_exists( 'imagecreatefromstring' ) || ! function_exists( 'imagejpeg' ) ) {
+        return null;
+    }
+    $source = @imagecreatefromstring( $bytes );
+    if ( ! $source ) {
+        return null;
+    }
+    $width  = imagesx( $source );
+    $height = imagesy( $source );
+    $canvas = imagecreatetruecolor( $width, $height );
+    imagefill( $canvas, 0, 0, imagecolorallocate( $canvas, 255, 255, 255 ) );
+    imagecopy( $canvas, $source, 0, 0, 0, 0, $width, $height );
+    ob_start();
+    imagejpeg( $canvas, null, 90 );
+    $jpeg = (string) ob_get_clean();
+    imagedestroy( $source );
+    imagedestroy( $canvas );
+
+    return $jpeg !== '' ? array( $jpeg, $width, $height ) : null;
+}
+
+// Approximate Helvetica text width in points for right/centre alignment.
+function wcfh_pdf_text_width( $text, $size, $bold = false ) {
+    static $widths = array(
+        278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+        556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+        1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+        667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+        333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+        556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+    );
+    $total = 0;
+    foreach ( str_split( (string) $text ) as $char ) {
+        $code   = ord( $char );
+        $total += ( $code >= 32 && $code <= 126 ) ? $widths[ $code - 32 ] : 556;
+    }
+
+    return $total * $size / 1000 * ( $bold ? 1.06 : 1 );
+}
+
+function wcfh_pdf_ellipse( $cx, $cy, $rx, $ry ) {
+    $k = 0.5523;
+    return sprintf(
+        "%.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c h\n",
+        $cx + $rx, $cy,
+        $cx + $rx, $cy + $k * $ry, $cx + $k * $rx, $cy + $ry, $cx, $cy + $ry,
+        $cx - $k * $rx, $cy + $ry, $cx - $rx, $cy + $k * $ry, $cx - $rx, $cy,
+        $cx - $rx, $cy - $k * $ry, $cx - $k * $rx, $cy - $ry, $cx, $cy - $ry,
+        $cx + $k * $rx, $cy - $ry, $cx + $rx, $cy - $k * $ry, $cx + $rx, $cy
+    );
+}
+
 function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
-    $pages = array();
+    $green   = '0.051 0.290 0.165';
+    $mint    = '0.933 0.957 0.941';
+    $sage    = '0.690 0.780 0.720';
+    $gold    = '0.800 0.620 0.130';
+    $brand   = wcfh_get_dn_branding();
+    $logo    = wcfh_dn_load_logo_jpeg( $brand['logo_url'] );
+    $address_lines = array_values( array_filter( array_map( 'trim', preg_split( '/\r\n|\r|\n/', $brand['address'] ) ), 'strlen' ) );
+    $footer_text   = implode( ' • ', array_filter( array( $brand['name'], implode( ', ', $address_lines ), $brand['web'] ) ) );
+
+    $pages   = array();
     $content = '';
-    $y = 0;
-    $text = function( $value, $x, $baseline, $size = 10, $bold = false ) use ( &$content ) {
+    $y       = 0;
+
+    $encode = function( $value ) {
         $value = (string) $value;
         if ( function_exists( 'iconv' ) ) {
             $converted = iconv( 'UTF-8', 'Windows-1252//TRANSLIT//IGNORE', $value );
@@ -1099,156 +1241,229 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
                 $value = $converted;
             }
         }
-        $value = preg_replace( '/[^\x20-\x7E\x80-\xFF]/', '', $value );
-        $value = str_replace( array( '\\', '(', ')' ), array( '\\\\', '\\(', '\\)' ), $value );
-        $font = $bold ? 'F2' : 'F1';
-        $content .= sprintf( "BT /%s %d Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET\n", $font, $size, $x, $baseline, $value );
+
+        return preg_replace( '/[^\x20-\x7E\x80-\xFF]/', '', $value );
     };
-    $line = function( $x1, $y1, $x2, $y2 ) use ( &$content ) {
-        $content .= sprintf( "0.6 w %.2f %.2f m %.2f %.2f l S\n", $x1, $y1, $x2, $y2 );
-    };
-    $current_order_number = '';
-    $new_page = function( $continued, $order_number ) use ( &$pages, &$content, &$y, $text, $line ) {
-        if ( $content !== '' ) {
-            $pages[] = $content;
+    // $align: 'l' (x is left), 'r' (x is right edge), 'c' (x is centre).
+    $text = function( $value, $x, $baseline, $size = 10, $bold = false, $color = '0 0 0', $align = 'l' ) use ( &$content, $encode ) {
+        $value = $encode( $value );
+        $width = wcfh_pdf_text_width( $value, $size, $bold );
+        if ( $align === 'r' ) {
+            $x -= $width;
+        } elseif ( $align === 'c' ) {
+            $x -= $width / 2;
         }
-        $content = '';
-        $y = 800;
-        $text( 'DELIVERY NOTE / PICKING SLIP' . ( $continued ? ' (continued)' : '' ), 40, $y, 17, true );
-        $y -= 24;
-        $text( 'Henley Fan', 40, $y, 12, true );
-        $text( 'Order #' . $order_number, 390, $y, 12, true );
-        $y -= 12;
-        $line( 40, $y, 555, $y );
+        $escaped = str_replace( array( '\\', '(', ')' ), array( '\\\\', '\\(', '\\)' ), $value );
+        $content .= sprintf( "q %s rg BT /%s %.1f Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET Q\n", $color, $bold ? 'F2' : 'F1', $size, $x, $baseline, $escaped );
+    };
+    $rect = function( $x, $bottom, $w, $h, $fill = null, $stroke = null, $line_width = 0.7 ) use ( &$content ) {
+        $ops = '';
+        if ( $fill !== null ) {
+            $ops .= $fill . ' rg ';
+        }
+        if ( $stroke !== null ) {
+            $ops .= $stroke . ' RG ' . $line_width . ' w ';
+        }
+        $paint = $fill !== null && $stroke !== null ? 'B' : ( $fill !== null ? 'f' : 'S' );
+        $content .= sprintf( "q %s%.2f %.2f %.2f %.2f re %s Q\n", $ops, $x, $bottom, $w, $h, $paint );
+    };
+    $rule = function( $x1, $y1, $x2, $y2, $stroke, $line_width = 0.7 ) use ( &$content ) {
+        $content .= sprintf( "q %s RG %s w %.2f %.2f m %.2f %.2f l S Q\n", $stroke, $line_width, $x1, $y1, $x2, $y2 );
+    };
+    $wrap = function( $value, $chars ) {
+        $value = trim( preg_replace( '/\s+/', ' ', (string) $value ) );
+
+        return $value === '' ? array() : explode( "\n", wordwrap( $value, $chars, "\n", true ) );
+    };
+
+    $draw_emblem = function( $cx, $cy ) use ( &$content, $green, $gold ) {
+        $content .= "q\n" . $green . " rg " . wcfh_pdf_ellipse( $cx, $cy, 30, 30 ) . "f\n";
+        $content .= $gold . ' RG 2 w ' . wcfh_pdf_ellipse( $cx, $cy, 26, 26 ) . "S\n";
+        $content .= $gold . " rg\n";
+        foreach ( array( 0, 90, 180, 270 ) as $angle ) {
+            $rad      = deg2rad( $angle + 20 );
+            $content .= sprintf( "q %.4f %.4f %.4f %.4f %.2f %.2f cm\n", cos( $rad ), sin( $rad ), -sin( $rad ), cos( $rad ), $cx, $cy );
+            $content .= wcfh_pdf_ellipse( 12, 0, 11, 4.5 ) . "f\nQ\n";
+        }
+        $content .= '1 1 1 rg ' . wcfh_pdf_ellipse( $cx, $cy, 3.5, 3.5 ) . "f\nQ\n";
+    };
+
+    $draw_header = function( $continued, $note ) use ( &$content, &$y, $text, $rule, $draw_emblem, $green, $brand, $address_lines, $logo ) {
+        if ( $logo ) {
+            $scale = min( 60 / $logo[1], 60 / $logo[2] );
+            $w     = $logo[1] * $scale;
+            $h     = $logo[2] * $scale;
+            $content .= sprintf( "q %.2f 0 0 %.2f %.2f %.2f cm /Im1 Do Q\n", $w, $h, 40 + ( 60 - $w ) / 2, 740 + ( 60 - $h ) / 2 );
+        } else {
+            $draw_emblem( 70, 770 );
+        }
+        $text( $brand['name'], 112, 790, 12, true, $green );
+        $line_y = 777;
+        foreach ( $address_lines as $address_line ) {
+            $text( $address_line, 112, $line_y, 9 );
+            $line_y -= 11;
+        }
+        if ( $brand['phone'] !== '' ) {
+            $text( 'Office: ' . $brand['phone'], 112, $line_y, 9 );
+            $line_y -= 11;
+        }
+        if ( $brand['web'] !== '' ) {
+            $text( 'Web: ' . $brand['web'], 112, $line_y, 9 );
+        }
+        $text( 'DELIVERY NOTE / PICKING SLIP' . ( $continued ? ' (cont.)' : '' ), 555, 792, 13, true, $green, 'r' );
+        $text( 'Order #' . $note['order_number'], 555, 768, 20, true, $green, 'r' );
+        $text( 'Date: ' . $note['date'], 555, 750, 10, false, '0 0 0', 'r' );
+        $rule( 40, 730, 555, 730, $green, 1.5 );
+        $y = 716;
+    };
+
+    $draw_footer = function() use ( $text, $footer_text ) {
+        $text( $footer_text, 297.5, 40, 7.5, false, '0.35 0.35 0.35', 'c' );
+    };
+
+    $table_header = function() use ( &$y, $rect, $text, $green ) {
+        $rect( 40, $y - 20, 515, 20, $green );
+        $text( 'Picked [ ]', 70, $y - 14, 9, true, '1 1 1', 'c' );
+        $text( 'Qty', 125, $y - 14, 9, true, '1 1 1', 'c' );
+        $text( 'SKU', 156, $y - 14, 9, true, '1 1 1' );
+        $text( 'Product Description', 286, $y - 14, 9, true, '1 1 1' );
         $y -= 20;
     };
-    $write_wrapped = function( $value, $x, $max_chars, $size = 10, $leading = 13 ) use ( &$y, $text, $new_page, &$current_order_number ) {
-        $value = trim( preg_replace( '/\s+/', ' ', (string) $value ) );
-        if ( $value === '' ) {
-            return;
-        }
-        $wrapped = wordwrap( $value, $max_chars, "\n", true );
-        foreach ( explode( "\n", $wrapped ) as $wrapped_line ) {
-            if ( $y < 100 ) {
-                $new_page( true, $current_order_number );
-            }
-            $text( $wrapped_line, $x, $y, $size );
-            $y -= $leading;
-        }
-    };
-    $section = function( $label, $value, $x = 40 ) use ( &$y, $text, $write_wrapped, $new_page, &$current_order_number ) {
-        if ( $y < 120 ) {
-            $new_page( true, $current_order_number );
-        }
-        $text( $label, $x, $y, 10, true );
-        $y -= 14;
-        $write_wrapped( $value, $x, 84, 9, 12 );
-        $y -= 4;
+
+    $new_page = function( $order_number, $order_date ) use ( &$pages, &$content, &$y, $draw_header, $draw_footer, $table_header ) {
+        $draw_footer();
+        $pages[] = $content;
+        $content = '';
+        $draw_header( true, array( 'order_number' => $order_number, 'date' => $order_date ) );
+        $table_header();
     };
 
     foreach ( (array) $delivery_notes as $note ) {
         $order_number = (string) $note['order_number'];
-        $current_order_number = $order_number;
-        $new_page( false, $order_number );
-        $text( 'Date: ' . $note['date'], 40, $y, 10 );
-        $y -= 17;
-        $text( 'Casafan PO: ' . ( $note['po'] !== '' ? $note['po'] : '—' ), 40, $y, 10 );
-        $text( 'Xero Inv: ' . ( $note['xero'] !== '' ? $note['xero'] : '—' ), 300, $y, 10 );
-        $y -= 15;
-        $text( 'APC Consignment #: ' . ( $note['consignment'] !== '' ? $note['consignment'] : '—' ), 40, $y, 10 );
-        $y -= 22;
+        $dash         = function( $value ) {
+            return (string) $value !== '' ? (string) $value : '—';
+        };
+        $draw_header( false, $note );
 
-        $section( 'DELIVER TO', implode( ', ', array_filter( $note['address'] ) ) );
+        // Info cards
+        $left_lines = array();
+        foreach ( (array) $note['address'] as $address_line ) {
+            foreach ( $wrap( $address_line, 46 ) as $wrapped ) {
+                $left_lines[] = $wrapped;
+            }
+        }
         if ( $note['phone'] !== '' ) {
-            if ( $y < 100 ) {
-                $new_page( true, $order_number );
-            }
-            $text( 'Phone: ' . $note['phone'], 40, $y, 9 );
-            $y -= 15;
+            $left_lines[] = 'Phone: ' . $note['phone'];
         }
-        $section( 'DELIVERY INSTRUCTIONS', $note['instructions'] );
-        if ( $note['partial'] ) {
-            if ( $y < 120 ) {
-                $new_page( true, $order_number );
-            }
-            $text( 'PARTIAL SHIPMENT', 40, $y, 12, true );
-            $y -= 22;
+        $right_lines = array(
+            array( 'Date:', $note['date'] ),
+            array( 'Order #:', $order_number ),
+            array( 'Casafan PO:', $dash( $note['po'] ) ),
+            array( 'Xero Inv:', $dash( $note['xero'] ) ),
+            array( 'APC Consignment #:', $dash( $note['consignment'] ) ),
+        );
+        $card_height = 30 + max( count( $left_lines ), count( $right_lines ) ) * 13;
+        $card_top    = $y;
+        $rect( 40, $card_top - $card_height, 250, $card_height, $mint, $sage );
+        $rect( 305, $card_top - $card_height, 250, $card_height, $mint, $sage );
+        $text( 'DELIVER TO', 50, $card_top - 16, 10, true, $green );
+        $text( 'ORDER INFORMATION', 315, $card_top - 16, 10, true, $green );
+        $line_y = $card_top - 32;
+        foreach ( $left_lines as $index => $left_line ) {
+            $text( $left_line, 50, $line_y, 9.5, $index === 0 );
+            $line_y -= 13;
         }
+        $line_y = $card_top - 32;
+        foreach ( $right_lines as $pair ) {
+            $text( $pair[0], 315, $line_y, 9.5, true );
+            $text( $pair[1], 415, $line_y, 9.5 );
+            $line_y -= 13;
+        }
+        $y = $card_top - $card_height - 12;
 
-        if ( $y < 180 ) {
-            $new_page( true, $order_number );
+        // Delivery instructions
+        $instruction_lines = $wrap( $note['instructions'], 95 );
+        $banner_height     = 24 + max( 1, count( $instruction_lines ) ) * 12;
+        $rect( 40, $y - $banner_height, 515, $banner_height, $mint, $sage );
+        $text( 'DELIVERY INSTRUCTIONS:', 50, $y - 16, 10, true, $green );
+        $line_y = $y - 30;
+        foreach ( $instruction_lines as $instruction_line ) {
+            $text( $instruction_line, 50, $line_y, 9.5 );
+            $line_y -= 12;
         }
-        $y -= 2;
-        $line( 40, $y, 555, $y );
-        $y -= 16;
-        $text( 'Picked [ ]', 40, $y, 9, true );
-        $text( 'Qty', 130, $y, 9, true );
-        $text( 'SKU', 175, $y, 9, true );
-        $text( 'Product Description', 280, $y, 9, true );
-        $y -= 10;
-        $line( 40, $y, 555, $y );
-        $y -= 17;
+        $y -= $banner_height + 14;
 
+        // Picking table
+        $table_header();
         foreach ( $note['items'] as $item ) {
-            $description_lines = explode( "\n", wordwrap( $item['description'], 45, "\n", true ) );
-            $row_height = max( 16, count( $description_lines ) * 12 );
-            if ( $y - $row_height < 95 ) {
-                $new_page( true, $order_number );
-                $text( 'Picked [ ]', 40, $y, 9, true );
-                $text( 'Qty', 130, $y, 9, true );
-                $text( 'SKU', 175, $y, 9, true );
-                $text( 'Product Description', 280, $y, 9, true );
-                $y -= 16;
-                $line( 40, $y, 555, $y );
-                $y -= 17;
+            $description_lines = $wrap( $item['description'], 52 );
+            $sku_lines         = $wrap( $item['sku'], 20 );
+            $row_lines         = max( 1, count( $description_lines ), count( $sku_lines ) );
+            $row_height        = max( 24, $row_lines * 12 + 10 );
+            if ( $y - $row_height < 130 ) {
+                $new_page( $order_number, $note['date'] );
             }
-            $content .= sprintf( "0.7 w 42 %.2f 9 9 re S\n", $y - 2 );
-            $text( (string) $item['quantity'], 130, $y, 9 );
-            $text( $item['sku'], 175, $y, 9 );
-            foreach ( $description_lines as $description_line ) {
-                $text( $description_line, 280, $y, 9 );
-                $y -= 12;
+            $rect( 40, $y - $row_height, 515, $row_height, null, $sage );
+            foreach ( array( 100, 150, 280 ) as $divider ) {
+                $rule( $divider, $y, $divider, $y - $row_height, $sage );
             }
-            $y -= max( 4, 16 - count( $description_lines ) * 12 );
-            $line( 40, $y + 3, 555, $y + 3 );
+            $rect( 65, $y - $row_height / 2 - 5, 10, 10, null, '0 0 0', 0.8 );
+            $text( (string) $item['quantity'], 125, $y - $row_height / 2 - 3, 10, true, '0 0 0', 'c' );
+            foreach ( $sku_lines as $index => $sku_line ) {
+                $text( $sku_line, 156, $y - 15 - $index * 12, 9 );
+            }
+            foreach ( $description_lines as $index => $description_line ) {
+                $text( $description_line, 286, $y - 15 - $index * 12, 9 );
+            }
+            $y -= $row_height;
         }
 
-        if ( $y < 95 ) {
-            $new_page( true, $order_number );
+        if ( $note['partial'] ) {
+            if ( $y - 40 < 130 ) {
+                $new_page( $order_number, $note['date'] );
+            }
+            $y -= 14;
+            $rect( 40, $y - 26, 515, 26, '1 0.965 0.85', $gold, 1.5 );
+            $text( 'PARTIAL SHIPMENT: Remaining order items will follow separately.', 297.5, $y - 17, 10.5, true, '0.45 0.30 0', 'c' );
+            $y -= 26;
         }
-        $y = min( $y, 85 );
-        $line( 40, $y, 555, $y );
-        $y -= 22;
-        $text( 'Warehouse sign-off: ______________________________', 40, $y, 9 );
-        $text( 'Date: ______________', 360, $y, 9 );
-        $y -= 18;
-        $text( 'Checked by: ______________________________________', 40, $y, 9 );
-        $text( 'Time: ______________', 360, $y, 9 );
-    }
 
-    if ( $content !== '' ) {
+        // Sign-off box
+        $rect( 40, 62, 515, 54, $mint, $sage );
+        $text( 'Warehouse sign-off: ______________________', 50, 98, 9.5 );
+        $text( 'Date: ______________', 390, 98, 9.5 );
+        $text( 'Checked by: _____________________________', 50, 76, 9.5 );
+        $text( 'Time: ______________', 390, 76, 9.5 );
+        $draw_footer();
         $pages[] = $content;
+        $content = '';
     }
+
     if ( empty( $pages ) ) {
         return new WP_Error( 'wcfh_empty_delivery_notes', 'No delivery notes were available to generate.' );
     }
 
-    $objects = array();
-    $page_ids = array();
-    $page_count = count( $pages );
-    $font_regular_id = 3 + ( 2 * $page_count );
-    $font_bold_id = $font_regular_id + 1;
+    $objects          = array();
+    $page_ids         = array();
+    $page_count       = count( $pages );
+    $font_regular_id  = 3 + ( 2 * $page_count );
+    $font_bold_id     = $font_regular_id + 1;
+    $image_id         = $font_bold_id + 1;
+    $xobject_resource = $logo ? ' /XObject << /Im1 ' . $image_id . ' 0 R >>' : '';
     foreach ( $pages as $index => $page_content ) {
-        $page_id = 3 + ( 2 * $index );
+        $page_id   = 3 + ( 2 * $index );
         $stream_id = $page_id + 1;
         $page_ids[] = $page_id . ' 0 R';
-        $objects[ $page_id ] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ' . $font_regular_id . ' 0 R /F2 ' . $font_bold_id . ' 0 R >> >> /Contents ' . $stream_id . ' 0 R >>';
+        $objects[ $page_id ] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ' . $font_regular_id . ' 0 R /F2 ' . $font_bold_id . ' 0 R >>' . $xobject_resource . ' >> /Contents ' . $stream_id . ' 0 R >>';
         $objects[ $stream_id ] = '<< /Length ' . strlen( $page_content ) . " >>\nstream\n" . $page_content . "endstream";
     }
     $objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
     $objects[2] = '<< /Type /Pages /Kids [ ' . implode( ' ', $page_ids ) . ' ] /Count ' . $page_count . ' >>';
     $objects[ $font_regular_id ] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
     $objects[ $font_bold_id ] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+    if ( $logo ) {
+        $objects[ $image_id ] = '<< /Type /XObject /Subtype /Image /Width ' . $logo[1] . ' /Height ' . $logo[2] . ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' . strlen( $logo[0] ) . " >>\nstream\n" . $logo[0] . "\nendstream";
+    }
     ksort( $objects );
 
     $pdf = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
