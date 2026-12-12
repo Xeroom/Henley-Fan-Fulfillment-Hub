@@ -1388,7 +1388,7 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
             array( 'Order No:', $order_number ),
             array( 'CFPO:', $dash( $note['po'] ) ),
             array( 'Xero Inv:', $dash( $note['xero'] ) ),
-            array( 'APC Consignment No:', $dash( $note['consignment'] ) ),
+            array( 'APC Cons No:', $dash( $note['consignment'] ) ),
         );
         $card_height = 30 + max( count( $left_lines ), count( $right_lines ) ) * 13;
         $card_top    = $y;
