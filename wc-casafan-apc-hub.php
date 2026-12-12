@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.23.2
+ * Version: 2.24.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -2350,34 +2350,49 @@ function wcfh_ajax_cancel_apc_consignment() {
     );
 
     $full_waybill = wcfh_normalize_waybill( $apc_consignment );
-    $target_id    = $apc_order_id !== '' ? $apc_order_id : $full_waybill;
+    $status_fields = array( 'status', 'orderstatus', 'statusname', 'consignmentstatus', 'state', 'event' );
+    $get_response_details = function( $data ) use ( $status_fields ) {
+        $details = array(
+            'code'                => '',
+            'description'         => '',
+            'has_cancelled_status' => false,
+        );
+        if ( ! is_array( $data ) ) {
+            return $details;
+        }
 
-    $put_body = wp_json_encode( array(
-        'Orders' => array(
-            'Order' => array(
-                'OrderNumber' => $target_id,
-                'Status'      => 'Cancelled',
-            ),
-        ),
-    ) );
+        $iterator = new RecursiveIteratorIterator( new RecursiveArrayIterator( $data ) );
+        foreach ( $iterator as $key => $value ) {
+            $key = strtolower( (string) $key );
+            if ( $key === 'code' && is_scalar( $value ) ) {
+                $details['code'] = trim( (string) $value );
+            }
+            if ( in_array( $key, array( 'description', 'errormessage', 'errordescription', 'message' ), true ) && is_string( $value ) && trim( $value ) !== '' ) {
+                $details['description'] = trim( $value );
+            }
+            if ( in_array( $key, $status_fields, true ) && is_scalar( $value ) && stripos( (string) $value, 'cancel' ) !== false ) {
+                $details['has_cancelled_status'] = true;
+            }
+        }
+
+        return $details;
+    };
 
     $candidate_requests = array();
 
     if ( ! empty( $apc_order_id ) ) {
         $candidate_requests[] = array(
-            'method'  => 'PUT',
-            'url'     => $endpoint . '/Orders/' . rawurlencode( $apc_order_id ) . '.json',
-            'headers' => $headers,
-            'body'    => $put_body,
+            'url'          => $endpoint . '/Orders/' . rawurlencode( $apc_order_id ) . '.json',
+            'verify_url'   => $endpoint . '/Orders/' . rawurlencode( $apc_order_id ) . '.json',
+            'target_id'    => $apc_order_id,
         );
     }
 
     if ( ! empty( $full_waybill ) ) {
         $candidate_requests[] = array(
-            'method'  => 'PUT',
-            'url'     => $endpoint . '/Orders/' . rawurlencode( $full_waybill ) . '.json?searchtype=CarrierWaybill',
-            'headers' => $headers,
-            'body'    => $put_body,
+            'url'        => $endpoint . '/Orders/' . rawurlencode( $full_waybill ) . '.json?searchtype=CarrierWaybill',
+            'verify_url' => $endpoint . '/Orders/' . rawurlencode( $full_waybill ) . '.json?searchtype=CarrierWaybill',
+            'target_id'  => $full_waybill,
         );
     }
 
@@ -2386,9 +2401,8 @@ function wcfh_ajax_cancel_apc_consignment() {
 
     foreach ( $candidate_requests as $req ) {
         $response = wp_remote_request( $req['url'], array(
-            'method'  => $req['method'],
-            'headers' => $req['headers'],
-            'body'    => $req['body'],
+            'method'  => 'DELETE',
+            'headers' => $headers,
             'timeout' => 30,
         ) );
 
@@ -2402,33 +2416,67 @@ function wcfh_ajax_cancel_apc_consignment() {
         $http_code = wp_remote_retrieve_response_code( $response );
         $resp_body = wp_remote_retrieve_body( $response );
         $data      = json_decode( $resp_body, true );
+        $delete_details = $get_response_details( $data );
+        $delete_accepted = in_array( $http_code, array( 200, 202, 204, 404 ), true )
+            || in_array( $delete_details['code'], array( '0', '107', '128' ), true )
+            || stripos( $delete_details['description'], 'deleted' ) !== false
+            || stripos( $delete_details['description'], 'cancelled' ) !== false;
 
-        if ( $http_code >= 200 && $http_code < 300 && is_array( $data ) ) {
-            $resp_code = '';
-            $resp_desc = '';
-            $iterator  = new RecursiveIteratorIterator( new RecursiveArrayIterator( $data ) );
-            foreach ( $iterator as $k => $v ) {
-                $kl = strtolower( (string) $k );
-                if ( $kl === 'code' && ( is_string( $v ) || is_numeric( $v ) ) ) {
-                    $resp_code = trim( (string) $v );
-                }
-                if ( in_array( $kl, array( 'description', 'errormessage', 'errordescription', 'message' ), true ) && is_string( $v ) && trim( $v ) !== '' ) {
-                    $resp_desc = trim( $v );
-                }
-            }
-
-            // Code 128 ("Order updated.") = cancelled; Code 107 ("NO ORDER FOUND") = already cancelled in portal
-            if ( in_array( $resp_code, array( '128', '0', '107' ), true ) || stripos( $resp_desc, 'order updated' ) !== false || stripos( $resp_desc, 'cancel' ) !== false ) {
-                $cancelled = true;
-                break;
-            }
-
+        if ( ! $delete_accepted ) {
             if ( $clean_reason === '' ) {
-                $clean_reason = trim( ( $resp_code !== '' ? 'APC Code ' . $resp_code . ': ' : '' ) . $resp_desc );
+                $clean_reason = 'HTTP ' . $http_code . ' from APC Hypaship';
+                if ( $delete_details['code'] !== '' || $delete_details['description'] !== '' ) {
+                    $clean_reason .= ' (' . trim(
+                        ( $delete_details['code'] !== '' ? 'Code ' . $delete_details['code'] . ': ' : '' ) .
+                        $delete_details['description']
+                    ) . ')';
+                }
             }
-        } elseif ( $clean_reason === '' ) {
-            $clean_reason = 'HTTP ' . $http_code . ' from APC Hypaship';
+            continue;
         }
+
+        if ( $http_code === 404 || $delete_details['code'] === '107' ) {
+            $cancelled = true;
+            break;
+        }
+
+        $verification = wp_remote_get( $req['verify_url'], array(
+            'headers' => $headers,
+            'timeout' => 20,
+        ) );
+        if ( is_wp_error( $verification ) ) {
+            wp_send_json_error( array(
+                'message' => sprintf(
+                    'Hypaship accepted the DELETE request for %s, but cancellation could not be verified: %s. The WooCommerce consignment data was not changed.',
+                    $req['target_id'],
+                    $verification->get_error_message()
+                ),
+            ), 502 );
+        }
+
+        $verify_http_code = wp_remote_retrieve_response_code( $verification );
+        $verify_body      = wp_remote_retrieve_body( $verification );
+        $verify_data      = json_decode( $verify_body, true );
+        $verify_details   = $get_response_details( $verify_data );
+        if ( $verify_http_code === 404 || $verify_details['code'] === '107' || $verify_details['has_cancelled_status'] ) {
+            $cancelled = true;
+            break;
+        }
+
+        $verify_description = $verify_details['code'] !== '' ? 'APC Code ' . $verify_details['code'] : '';
+        if ( $verify_details['description'] !== '' ) {
+            $verify_description .= ( $verify_description !== '' ? ', ' : '' ) . 'Description: ' . $verify_details['description'];
+        } elseif ( $verify_description === '' ) {
+            $verify_description = trim( wp_strip_all_tags( substr( $verify_body, 0, 250 ) ) );
+        }
+        wp_send_json_error( array(
+            'message' => sprintf(
+                'Hypaship accepted the DELETE request for %s, but verification still shows the consignment active (HTTP %d%s). The WooCommerce consignment data was not changed.',
+                $req['target_id'],
+                $verify_http_code,
+                $verify_description !== '' ? ', ' . $verify_description : ''
+            ),
+        ), 409 );
     }
 
     if ( ! $cancelled ) {
