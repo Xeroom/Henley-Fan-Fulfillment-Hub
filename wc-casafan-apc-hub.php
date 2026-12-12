@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.22.4
+ * Version: 2.23.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -39,6 +39,7 @@ add_action( 'admin_init', 'wcfh_register_settings' );
 function wcfh_register_settings() {
     register_setting( 'wcfh_settings_group', 'wcfh_casafan_email', array( 'sanitize_callback' => 'sanitize_email', 'default' => 'casa@henleyfan.com' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_next_po_number', array( 'sanitize_callback' => 'absint', 'default' => 2952 ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_auto_complete_orders', array( 'sanitize_callback' => 'sanitize_key', 'default' => 'no' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_endpoint', array( 'sanitize_callback' => 'esc_url_raw', 'default' => 'https://hypaship.com/api/3.0' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_username', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'peter@henleyfan.com' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_password', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
@@ -159,6 +160,13 @@ function wcfh_render_settings_page() {
                     <td>
                         <input type="number" name="wcfh_next_po_number" value="<?php echo esc_attr( get_option( 'wcfh_next_po_number', 2952 ) ); ?>" class="small-text" />
                         <p class="description">Formats email subject &amp; APC reference using <code>Casafan PO XXXX</code> (auto-increments after each email).</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Auto-complete Orders After APC Label</th>
+                    <td>
+                        <label><input type="radio" name="wcfh_auto_complete_orders" value="yes" <?php checked( get_option( 'wcfh_auto_complete_orders', 'no' ), 'yes' ); ?> /> Yes</label>
+                        <label style="margin-left: 12px;"><input type="radio" name="wcfh_auto_complete_orders" value="no" <?php checked( get_option( 'wcfh_auto_complete_orders', 'no' ), 'no' ); ?> /> No</label>
                     </td>
                 </tr>
                 <tr>
@@ -896,14 +904,14 @@ function wcfh_render_dashboard_page() {
         $parcel_counts  = isset( $_POST['parcel_count'] ) ? (array) $_POST['parcel_count'] : array();
         $parcel_weights = isset( $_POST['parcel_weight'] ) ? (array) $_POST['parcel_weight'] : array();
         $delivery_notes = isset( $_POST['delivery_instructions'] ) ? (array) $_POST['delivery_instructions'] : array();
-        $auto_complete  = ! empty( $_POST['wcfh_auto_complete'] );
-
         if ( empty( $order_ids ) ) {
             $notice_message = 'Please select at least one order using the checkboxes on the left.';
             $notice_type    = 'error';
         } elseif ( $action === 'send_casafan_po' ) {
             $notice_message = wcfh_send_casafan_po_email( $order_ids, $xero_invoices );
         } elseif ( $action === 'create_apc' ) {
+            $auto_complete = ( isset( $_POST['auto_complete'] ) ? sanitize_key( $_POST['auto_complete'] ) : get_option( 'wcfh_auto_complete_orders', 'no' ) ) === 'yes';
+            update_option( 'wcfh_auto_complete_orders', $auto_complete ? 'yes' : 'no' );
             $location_key = isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1';
             $notice_message = wcfh_create_apc_hypaship_labels(
                 $order_ids,
@@ -929,13 +937,19 @@ function wcfh_render_dashboard_page() {
         $current_view = 'processing';
     }
 
-    $recent_orders = wc_get_orders( array(
+    $server_search = isset( $_GET['s_order'] ) ? sanitize_text_field( wp_unslash( $_GET['s_order'] ) ) : '';
+    $order_query = array(
         'type'     => 'shop_order',
         'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
-        'limit'    => 60,
+        'limit'    => $server_search !== '' ? 100 : 25,
         'orderby'  => 'date',
         'order'    => 'DESC',
-    ) );
+    );
+    if ( $server_search !== '' ) {
+        $order_query['s'] = $server_search;
+    }
+
+    $recent_orders = wc_get_orders( $order_query );
     $today_labeled_orders = wcfh_get_todays_labeled_orders( $recent_orders );
     $today_labels_count   = count( $today_labeled_orders );
     if ( $current_view === 'today_labels' ) {
@@ -952,6 +966,8 @@ function wcfh_render_dashboard_page() {
     $casafan_email  = get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' );
     $default_unit_w = max( 0.1, (float) get_option( 'wcfh_apc_default_item_weight', 8.0 ) );
     $base_page_url  = admin_url( 'admin.php?page=wc-casafan-apc-hub' );
+    $view_page_url  = add_query_arg( 'view', $current_view, $base_page_url );
+    $auto_complete_pref = get_option( 'wcfh_auto_complete_orders', 'no' );
     ?>
     <div class="wrap">
         <h1 class="wp-heading-inline">Henley Fan Fulfillment Hub</h1>
@@ -992,7 +1008,7 @@ function wcfh_render_dashboard_page() {
 
             <!-- Action Buttons Bar -->
             <div class="tablenav top" style="height: auto; padding: 10px 0; clear: both;">
-                <div class="alignleft actions" style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+                <div class="alignleft actions" style="width: 100%; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                     <button type="submit" name="wcfh_action" value="send_casafan_po" class="button button-secondary">
                         ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
                     </button>
@@ -1018,26 +1034,26 @@ function wcfh_render_dashboard_page() {
                         ✉ Send Selected Labels (1 PDF)
                     </button>
 
-                    <label style="margin-left: 4px;">
-                        <input type="checkbox" name="wcfh_auto_complete" value="1" checked />
-                        Auto-complete order &amp; email tracking to customer when APC label is created
-                    </label>
-                </div>
-
-                <div class="alignright" style="line-height: 28px; color: #555;">
-                    Showing <strong id="wcfh-visible-count"><?php echo count( $orders ); ?></strong> of <?php echo count( $orders ); ?> loaded orders
+                    <div style="display: flex; flex-wrap: wrap; align-items: center;">
+                        <span>Auto-complete order &amp; email tracking to customer when APC label is created:</span>
+                        <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="yes" <?php checked( $auto_complete_pref, 'yes' ); ?>> Yes</label>
+                        <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="no" <?php checked( $auto_complete_pref, 'no' ); ?>> No</label>
+                        <span id="wcfh-auto-complete-saved" style="font-size:11px; color:#1e7e34; margin-left:6px;"></span>
+                    </div>
                 </div>
             </div>
 
             <!-- Live Search & Filter Toolbar -->
-            <div style="background: #fff; border: 1px solid #c3c4c7; padding: 10px 12px; margin-bottom: 10px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+            <div style="width: 100%; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #fff; border: 1px solid #ccd0d4; padding: 8px 12px; margin: 10px 0 12px; border-radius: 4px;">
                 <div style="flex: 1 1 260px;">
                     <label for="wcfh-search-input" class="screen-reader-text">Search orders</label>
                     <input type="search"
                            id="wcfh-search-input"
                            placeholder="🔍 Search Order #, Customer Name, Postcode, or SKU..."
+                           value="<?php echo esc_attr( $server_search ); ?>"
                            style="width: 100%;" />
                 </div>
+                <button type="button" id="wcfh-search-all-btn" class="button button-primary">Search All Orders</button>
 
                 <div>
                     <label for="wcfh-filter-fulfillment" style="font-weight: 600; margin-right: 4px;">Fulfillment:</label>
@@ -1062,6 +1078,9 @@ function wcfh_render_dashboard_page() {
                 <div>
                     <button type="button" id="wcfh-clear-filters" class="button">Clear Filters</button>
                     <button type="button" id="wcfh-sync-apc-btn" class="button" style="margin-left: 4px;">🔄 Sync APC Statuses</button>
+                </div>
+                <div class="alignright" style="margin-left: auto; line-height: 28px; color: #555;">
+                    Showing <strong id="wcfh-visible-count"><?php echo count( $orders ); ?></strong> of <?php echo count( $orders ); ?> loaded orders
                 </div>
             </div>
 
@@ -1283,6 +1302,7 @@ function wcfh_render_dashboard_page() {
         const fulfillmentSelect = document.getElementById('wcfh-filter-fulfillment');
         const wcStatusSelect    = document.getElementById('wcfh-filter-wc-status');
         const clearBtn          = document.getElementById('wcfh-clear-filters');
+        const searchAllBtn      = document.getElementById('wcfh-search-all-btn');
         const visibleCountEl    = document.getElementById('wcfh-visible-count');
         const emptyFilterRow    = document.getElementById('wcfh-no-matching-rows');
         const orderRows         = Array.from(document.querySelectorAll('tr.wcfh-order-row'));
@@ -1380,8 +1400,22 @@ function wcfh_render_dashboard_page() {
             searchInput.addEventListener('keydown', function(e) {
                 if (e.key === 'Enter') {
                     e.preventDefault();
+                    navigateToServerSearch();
                 }
             });
+        }
+        function navigateToServerSearch() {
+            const searchUrl = new URL(<?php echo wp_json_encode( $view_page_url ); ?>, window.location.href);
+            const query = searchInput ? searchInput.value.trim() : '';
+            if (query) {
+                searchUrl.searchParams.set('s_order', query);
+            } else {
+                searchUrl.searchParams.delete('s_order');
+            }
+            window.location.href = searchUrl.toString();
+        }
+        if (searchAllBtn) {
+            searchAllBtn.addEventListener('click', navigateToServerSearch);
         }
         if (fulfillmentSelect) {
             fulfillmentSelect.addEventListener('change', applyFilters);
@@ -1391,16 +1425,49 @@ function wcfh_render_dashboard_page() {
         }
         if (clearBtn) {
             clearBtn.addEventListener('click', function() {
-                if (searchInput) searchInput.value = '';
-                if (fulfillmentSelect) fulfillmentSelect.value = 'all';
-                if (wcStatusSelect) wcStatusSelect.value = 'all';
-                applyFilters();
-                if (searchInput) searchInput.focus();
+                window.location.href = <?php echo wp_json_encode( $view_page_url ); ?>;
             });
         }
 
         const ajaxUrl       = <?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>;
         const ajaxNoticesEl = document.getElementById('wcfh-ajax-notices');
+        const autoCompleteSaved = document.getElementById('wcfh-auto-complete-saved');
+
+        document.querySelectorAll('.wcfh-auto-complete-radio').forEach(function(radio) {
+            radio.addEventListener('change', function() {
+                const radios = Array.from(document.querySelectorAll('.wcfh-auto-complete-radio'));
+                radios.forEach(function(input) { input.disabled = true; });
+                if (autoCompleteSaved) autoCompleteSaved.textContent = '';
+
+                const body = new URLSearchParams();
+                body.append('action', 'wcfh_save_auto_complete_pref');
+                body.append('nonce', <?php echo wp_json_encode( wp_create_nonce( 'wcfh_auto_complete_pref' ) ); ?>);
+                body.append('value', this.value);
+
+                fetch(ajaxUrl, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                    body: body.toString()
+                })
+                .then(function(response) { return response.json(); })
+                .then(function(response) {
+                    if (!response || !response.success) {
+                        throw new Error((response && response.data && response.data.message) || 'Could not save auto-complete preference.');
+                    }
+                    if (autoCompleteSaved) {
+                        autoCompleteSaved.textContent = 'Saved';
+                        setTimeout(function() { autoCompleteSaved.textContent = ''; }, 2000);
+                    }
+                })
+                .catch(function(error) {
+                    showAjaxNotice('error', error.message, 'Preference Error: ');
+                })
+                .finally(function() {
+                    radios.forEach(function(input) { input.disabled = false; });
+                });
+            });
+        });
 
         function showAjaxNotice(type, message, label) {
             if (!ajaxNoticesEl) return;
@@ -2284,7 +2351,27 @@ function wcfh_ajax_cancel_apc_consignment() {
     ) );
 }
 
-// 9. AJAX Handler: Sync Active Consignments with APC Hypaship
+// 9. AJAX Handler: Save the Auto-complete Orders Preference
+add_action( 'wp_ajax_wcfh_save_auto_complete_pref', 'wcfh_ajax_save_auto_complete_pref' );
+function wcfh_ajax_save_auto_complete_pref() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_send_json_error( array( 'message' => 'Unauthorized.' ), 403 );
+    }
+
+    if ( ! check_ajax_referer( 'wcfh_auto_complete_pref', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Security check failed. Reload the page and try again.' ), 403 );
+    }
+
+    $value = isset( $_POST['value'] ) ? sanitize_key( wp_unslash( $_POST['value'] ) ) : '';
+    if ( ! in_array( $value, array( 'yes', 'no' ), true ) ) {
+        wp_send_json_error( array( 'message' => 'Invalid auto-complete preference.' ), 400 );
+    }
+
+    update_option( 'wcfh_auto_complete_orders', $value );
+    wp_send_json_success();
+}
+
+// 10. AJAX Handler: Sync Active Consignments with APC Hypaship
 add_action( 'wp_ajax_wcfh_sync_apc_statuses', 'wcfh_ajax_sync_apc_statuses' );
 function wcfh_ajax_sync_apc_statuses() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
