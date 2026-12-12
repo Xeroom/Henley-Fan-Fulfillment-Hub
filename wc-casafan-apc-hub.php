@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.24.0
+ * Version: 2.24.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -1848,7 +1848,7 @@ function wcfh_render_dashboard_page() {
                     if (res && res.success) {
                         showAjaxNotice('success', res.data.message, 'APC Sync: ');
                         if ((res.data.cancelled && res.data.cancelled.length > 0) ||
-                            (res.data.recovered && res.data.recovered.length > 0)) {
+                            (res.data.restored && res.data.restored.length > 0)) {
                             setTimeout(function() { window.location.reload(); }, 1500);
                         }
                     } else {
@@ -2574,7 +2574,6 @@ function wcfh_ajax_sync_apc_statuses() {
 
     $checked   = 0;
     $cancelled = array();
-    $recovered = array();
     $cancellation_status_fields = array(
         'status',
         'orderstatus',
@@ -2683,19 +2682,22 @@ function wcfh_ajax_sync_apc_statuses() {
         }
     }
 
-    $recovery_cutoff = date( 'Y-m-d H:i:s', current_time( 'timestamp' ) - ( 7 * DAY_IN_SECONDS ) );
     $orders_to_recover = wc_get_orders( array(
-        'type'         => 'shop_order',
-        'limit'        => -1,
-        'date_created' => '>=' . $recovery_cutoff,
-        'meta_query'   => array(
+        'type'       => 'shop_order',
+        'status'     => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+        'limit'      => 50,
+        'orderby'    => 'modified',
+        'order'      => 'DESC',
+        'meta_query' => array(
             array(
                 'key'     => '_apc_last_cancelled_consignment',
-                'compare' => 'EXISTS',
+                'value'   => '',
+                'compare' => '!=',
             ),
         ),
     ) );
 
+    $restored = array();
     foreach ( $orders_to_recover as $order ) {
         if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) ) {
             continue;
@@ -2723,54 +2725,46 @@ function wcfh_ajax_sync_apc_statuses() {
         }
 
         $data = json_decode( wp_remote_retrieve_body( $response ), true );
-        if ( ! is_array( $data ) || $response_indicates_cancellation( $data ) ) {
+        if ( ! is_array( $data ) || empty( $data ) || $response_indicates_cancellation( $data ) ) {
             continue;
         }
 
         $recovered_order_id = '';
-        $recovered_waybill  = '';
         $iterator = new RecursiveIteratorIterator( new RecursiveArrayIterator( $data ) );
         foreach ( $iterator as $key => $value ) {
             $key = strtolower( (string) $key );
             if ( in_array( $key, array( 'ordernumber', 'orderid', 'order_id', 'order_number' ), true ) && ( is_string( $value ) || is_numeric( $value ) ) && (string) $value !== '' ) {
                 $recovered_order_id = (string) $value;
             }
-            if ( in_array( $key, array( 'carrierwaybill', 'waybill', 'consignmentnumber', 'barcode' ), true ) && ( is_string( $value ) || is_numeric( $value ) ) && (string) $value !== '' ) {
-                if ( strlen( (string) $value ) >= strlen( $recovered_waybill ) ) {
-                    $recovered_waybill = (string) $value;
-                }
-            }
         }
 
-        if ( $recovered_order_id === '' && $recovered_waybill === '' ) {
-            continue;
+        $order->update_meta_data( '_apc_consignment_number', wcfh_normalize_waybill( $cancelled_ref ) );
+        if ( $recovered_order_id !== '' ) {
+            $order->update_meta_data( '_apc_order_id', $recovered_order_id );
         }
-
-        $order->update_meta_data( '_apc_consignment_number', wcfh_normalize_waybill( $recovered_waybill ?: $waybill ) );
-        $order->update_meta_data( '_apc_order_id', $recovered_order_id ?: $cancelled_ref );
         $order->update_meta_data( '_apc_booked_at', current_time( 'mysql' ) );
         $order->delete_meta_data( '_apc_last_cancelled_consignment' );
         $order->delete_meta_data( '_apc_cancelled_at' );
-        $order->add_order_note( sprintf( 'Restored active APC consignment %s during Fulfillment Hub sync recovery.', $recovered_waybill ?: $waybill ) );
+        $order->add_order_note( sprintf( 'Restored active APC consignment %s during Fulfillment Hub sync recovery.', $waybill ) );
         $order->save();
-        $recovered[] = '#' . $order->get_order_number();
+        $restored[] = '#' . $order->get_order_number();
     }
 
     $message = sprintf( 'Checked %d active consignment(s).', $checked );
     if ( ! empty( $cancelled ) ) {
         $message .= sprintf( ' Flagged %d manually cancelled order(s): %s.', count( $cancelled ), implode( ', ', $cancelled ) );
     }
-    if ( ! empty( $recovered ) ) {
-        $message .= sprintf( ' Recovered %d active consignment(s): %s.', count( $recovered ), implode( ', ', $recovered ) );
+    if ( ! empty( $restored ) ) {
+        $message .= sprintf( ' Restored %d active consignment(s): %s.', count( $restored ), implode( ', ', $restored ) );
     }
-    if ( empty( $cancelled ) && empty( $recovered ) ) {
+    if ( empty( $cancelled ) && empty( $restored ) ) {
         $message .= ' All checked consignments remain active.';
     }
 
     wp_send_json_success( array(
         'checked'   => $checked,
         'cancelled' => $cancelled,
-        'recovered' => $recovered,
+        'restored'  => $restored,
         'message'   => $message,
     ) );
 }
