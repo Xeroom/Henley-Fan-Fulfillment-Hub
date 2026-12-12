@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.25.2
+ * Version: 2.25.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.2';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.3';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1311,7 +1311,7 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
             $text( 'Web: ' . $brand['web'], 112, $line_y, 9 );
         }
         $text( 'DELIVERY NOTE / PICKING SLIP' . ( $continued ? ' (cont.)' : '' ), 555, 792, 13, true, $green, 'r' );
-        $text( 'Order #' . $note['order_number'], 555, 768, 20, true, $green, 'r' );
+        $text( 'Order No ' . $note['order_number'], 555, 768, 20, true, $green, 'r' );
         $text( 'Date: ' . $note['date'], 555, 750, 10, false, '0 0 0', 'r' );
         $rule( 40, 730, 555, 730, $green, 1.5 );
         $y = 716;
@@ -1357,10 +1357,10 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
         }
         $right_lines = array(
             array( 'Date:', $note['date'] ),
-            array( 'Order #:', $order_number ),
-            array( 'Casafan PO:', $dash( $note['po'] ) ),
+            array( 'Order No:', $order_number ),
+            array( 'CFPO:', $dash( $note['po'] ) ),
             array( 'Xero Inv:', $dash( $note['xero'] ) ),
-            array( 'APC Consignment #:', $dash( $note['consignment'] ) ),
+            array( 'APC Consignment No:', $dash( $note['consignment'] ) ),
         );
         $card_height = 30 + max( count( $left_lines ), count( $right_lines ) ) * 13;
         $card_top    = $y;
@@ -1533,6 +1533,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
         };
         $country_code = $get_address_value( 'country' );
         $country = $country_code;
+        $is_uk = in_array( strtoupper( $country_code ), array( 'GB', 'UK' ), true );
         if ( $country_code !== '' && function_exists( 'WC' ) && WC()->countries && isset( WC()->countries->countries[ $country_code ] ) ) {
             $country = WC()->countries->countries[ $country_code ];
         }
@@ -1542,7 +1543,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
             $get_address_value( 'address_1' ),
             $get_address_value( 'address_2' ),
             trim( $get_address_value( 'city' ) . ( $get_address_value( 'state' ) !== '' ? ', ' . $get_address_value( 'state' ) : '' ) ),
-            trim( $get_address_value( 'postcode' ) . ( $country !== '' ? ', ' . $country : '' ) ),
+            trim( $get_address_value( 'postcode' ) . ( $country !== '' && ! $is_uk ? ', ' . $country : '' ) ),
         ) );
         $phone = method_exists( $order, 'get_shipping_phone' ) ? (string) $order->get_shipping_phone() : '';
         if ( $phone === '' ) {
