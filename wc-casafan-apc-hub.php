@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.24.0
+ * Version: 2.24.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -1026,26 +1026,108 @@ function wcfh_render_dashboard_page() {
     }
 
     $server_search = isset( $_GET['s_order'] ) ? sanitize_text_field( wp_unslash( $_GET['s_order'] ) ) : '';
-    $order_query = array(
-        'type'     => 'shop_order',
-        'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
-        'limit'    => $server_search !== '' ? 100 : 25,
-        'orderby'  => 'date',
-        'order'    => 'DESC',
-    );
     if ( $server_search !== '' ) {
-        $order_query['s'] = $server_search;
+        $current_view = 'all';
+        $search_statuses = array( 'wc-processing', 'wc-completed', 'wc-on-hold', 'wc-pending', 'wc-cancelled' );
+        $recent_search_orders = wc_get_orders( array(
+            'type'     => 'shop_order',
+            'status'   => $search_statuses,
+            'limit'    => 250,
+            'orderby'  => 'date',
+            'order'    => 'DESC',
+        ) );
+        $woocommerce_search_orders = wc_get_orders( array(
+            'type'     => 'shop_order',
+            'status'   => $search_statuses,
+            'limit'    => 250,
+            'orderby'  => 'date',
+            'order'    => 'DESC',
+            's'        => $server_search,
+        ) );
+
+        $combined_orders = array();
+        $exact_order_id  = absint( ltrim( trim( $server_search ), '#' ) );
+        if ( $exact_order_id > 0 ) {
+            $exact_order = wc_get_order( $exact_order_id );
+            if ( $exact_order && ! is_a( $exact_order, 'WC_Order_Refund' ) ) {
+                $combined_orders[ (int) $exact_order->get_id() ] = $exact_order;
+            }
+        }
+        foreach ( array_merge( $recent_search_orders, $woocommerce_search_orders ) as $candidate_order ) {
+            if ( is_object( $candidate_order ) && ! is_a( $candidate_order, 'WC_Order_Refund' ) ) {
+                $combined_orders[ (int) $candidate_order->get_id() ] = $candidate_order;
+            }
+        }
+
+        $search_term = trim( $server_search );
+        $search_term_without_hash = ltrim( $search_term, '#' );
+        $orders = array();
+        foreach ( $combined_orders as $candidate_order_id => $candidate_order ) {
+            $order_numbers = array(
+                (string) $candidate_order->get_order_number(),
+                (string) $candidate_order_id,
+            );
+            $searchable_values = array(
+                $candidate_order->get_formatted_billing_full_name(),
+                $candidate_order->get_formatted_shipping_full_name(),
+                $candidate_order->get_billing_company(),
+                $candidate_order->get_shipping_company(),
+                $candidate_order->get_billing_email(),
+                $candidate_order->get_billing_postcode(),
+                $candidate_order->get_shipping_postcode(),
+            );
+            foreach ( $candidate_order->get_items() as $item ) {
+                if ( ! is_object( $item ) ) {
+                    continue;
+                }
+                $searchable_values[] = $item->get_name();
+                $product = $item->get_product();
+                if ( $product ) {
+                    $searchable_values[] = $product->get_name();
+                    $searchable_values[] = $product->get_sku();
+                }
+            }
+
+            $matches_search = $candidate_order_id === $exact_order_id;
+            foreach ( $order_numbers as $order_number ) {
+                if ( stripos( $order_number, $search_term ) !== false ||
+                    ( $search_term_without_hash !== '' && stripos( ltrim( $order_number, '#' ), $search_term_without_hash ) !== false ) ) {
+                    $matches_search = true;
+                    break;
+                }
+            }
+            if ( ! $matches_search && $search_term_without_hash !== '' ) {
+                foreach ( $searchable_values as $value ) {
+                    if ( is_scalar( $value ) && stripos( (string) $value, $search_term_without_hash ) !== false ) {
+                        $matches_search = true;
+                        break;
+                    }
+                }
+            }
+
+            if ( $matches_search ) {
+                $orders[] = $candidate_order;
+                if ( count( $orders ) >= 100 ) {
+                    break;
+                }
+            }
+        }
+    } else {
+        $orders = wc_get_orders( array(
+            'type'     => 'shop_order',
+            'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+            'limit'    => 25,
+            'orderby'  => 'date',
+            'order'    => 'DESC',
+        ) );
     }
 
-    $recent_orders = wc_get_orders( $order_query );
-    $today_labeled_orders = wcfh_get_todays_labeled_orders( $server_search );
+    $today_labeled_orders = wcfh_get_todays_labeled_orders();
     $today_labels_count   = count( $today_labeled_orders );
     if ( $current_view === 'today_labels' ) {
         $orders = $today_labeled_orders;
-    } elseif ( $current_view === 'all' ) {
-        $orders = $recent_orders;
-    } else {
-        $orders = array_values( array_filter( $recent_orders, function( $order ) {
+    } elseif ( $current_view !== 'all' ) {
+        $orders = array_values( array_filter( $orders, function( $order ) {
             return is_object( $order ) && ! is_a( $order, 'WC_Order_Refund' ) && $order->get_status() === 'processing';
         } ) );
     }
@@ -1163,7 +1245,7 @@ function wcfh_render_dashboard_page() {
 
             <!-- Live Search & Filter Toolbar -->
             <div style="width: 100%; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #fff; border: 1px solid #ccd0d4; padding: 8px 12px; margin: 10px 0 12px; border-radius: 4px;">
-                <div style="flex: 1 1 260px;">
+                <div style="flex: 1 1 240px; max-width: 360px;">
                     <label for="wcfh-search-input" class="screen-reader-text">Search orders</label>
                     <input type="search"
                            id="wcfh-search-input"
@@ -1171,7 +1253,7 @@ function wcfh_render_dashboard_page() {
                            value="<?php echo esc_attr( $server_search ); ?>"
                            style="width: 100%;" />
                 </div>
-                <button type="button" id="wcfh-search-all-btn" class="button button-primary">Search All Orders</button>
+                <button type="button" id="wcfh-server-search-btn" class="button button-primary">Search All Orders</button>
 
                 <div>
                     <label for="wcfh-filter-fulfillment" style="font-weight: 600; margin-right: 4px;">Fulfillment:</label>
@@ -1420,7 +1502,7 @@ function wcfh_render_dashboard_page() {
         const fulfillmentSelect = document.getElementById('wcfh-filter-fulfillment');
         const wcStatusSelect    = document.getElementById('wcfh-filter-wc-status');
         const clearBtn          = document.getElementById('wcfh-clear-filters');
-        const searchAllBtn      = document.getElementById('wcfh-search-all-btn');
+        const searchAllBtn      = document.getElementById('wcfh-server-search-btn');
         const visibleCountEl    = document.getElementById('wcfh-visible-count');
         const emptyFilterRow    = document.getElementById('wcfh-no-matching-rows');
         const orderRows         = Array.from(document.querySelectorAll('tr.wcfh-order-row'));
@@ -1524,14 +1606,9 @@ function wcfh_render_dashboard_page() {
             });
         }
         function navigateToServerSearch() {
-            const searchUrl = new URL(<?php echo wp_json_encode( $view_page_url ); ?>, window.location.href);
             const query = searchInput ? searchInput.value.trim() : '';
-            if (query) {
-                searchUrl.searchParams.set('s_order', query);
-            } else {
-                searchUrl.searchParams.delete('s_order');
-            }
-            window.location.href = searchUrl.toString();
+            const searchUrl = <?php echo wp_json_encode( admin_url( 'admin.php?page=wc-casafan-apc-hub&view=all&s_order=' ) ); ?>;
+            window.location.href = searchUrl + encodeURIComponent(query);
         }
         if (searchAllBtn) {
             searchAllBtn.addEventListener('click', navigateToServerSearch);
