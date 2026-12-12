@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.23.1
+ * Version: 2.23.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -32,6 +32,57 @@ function wcfh_register_admin_menus() {
         'wc-casafan-apc-settings',
         'wcfh_render_settings_page'
     );
+}
+
+add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_check_install_hub_update' );
+function wcfh_handle_check_install_hub_update() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
+    }
+
+    check_admin_referer( 'wcfh_check_install_hub_update' );
+
+    wp_clean_plugins_cache( true );
+    delete_site_transient( 'update_plugins' );
+    wp_update_plugins();
+
+    $notice_type    = 'success';
+    $notice_message = 'No newer Hub release is available.';
+    $plugin_file    = plugin_basename( __FILE__ );
+    $updates        = get_site_transient( 'update_plugins' );
+
+    if ( is_object( $updates ) && ! empty( $updates->response[ $plugin_file ] ) ) {
+        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+
+        $skin     = new Automatic_Upgrader_Skin();
+        $upgrader = new Plugin_Upgrader( $skin );
+        $result   = $upgrader->upgrade( $plugin_file );
+
+        if ( is_wp_error( $result ) ) {
+            $notice_type    = 'error';
+            $notice_message = implode( ' ', array_map( 'sanitize_text_field', $result->get_error_messages() ) );
+        } elseif ( false === $result ) {
+            $errors         = $skin->get_errors();
+            $notice_type    = 'error';
+            $notice_message = $errors && $errors->has_errors()
+                ? implode( ' ', array_map( 'sanitize_text_field', $errors->get_error_messages() ) )
+                : 'The Hub update could not be installed. Check the site filesystem permissions and try again.';
+        } else {
+            $notice_message = 'The Hub update was installed successfully.';
+        }
+    }
+
+    set_transient(
+        'wcfh_update_notice_' . get_current_user_id(),
+        array(
+            'type'    => $notice_type,
+            'message' => $notice_message,
+        ),
+        MINUTE_IN_SECONDS
+    );
+
+    wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-hub' ) );
+    exit;
 }
 
 // 2. Register Plugin Options
@@ -94,46 +145,75 @@ function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
     return $config;
 }
 
-function wcfh_get_todays_labeled_orders( $orders = null ) {
+function wcfh_get_todays_labeled_orders( $server_search = '' ) {
     $today         = current_time( 'Y-m-d' );
     $today_compact = current_time( 'Ymd' );
-    if ( $orders === null ) {
-        $orders = wc_get_orders( array(
-            'type'     => 'shop_order',
-            'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
-            'limit'    => 60,
-            'orderby'  => 'date',
-            'order'    => 'DESC',
-        ) );
+    $base_query       = array(
+        'type'     => 'shop_order',
+        'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+        'limit'    => 100,
+        'orderby'  => 'modified',
+        'order'    => 'DESC',
+    );
+    if ( $server_search !== '' ) {
+        $base_query['s'] = sanitize_text_field( $server_search );
     }
+    $active_meta_query = array(
+        'relation' => 'OR',
+        array( 'key' => '_apc_consignment_number', 'value' => '', 'compare' => '!=' ),
+        array( 'key' => '_apc_order_id', 'value' => '', 'compare' => '!=' ),
+    );
+    $today_meta_query  = array(
+        'relation' => 'AND',
+        $active_meta_query,
+        array(
+            'relation' => 'OR',
+            array( 'key' => '_apc_booked_at', 'value' => $today, 'compare' => 'LIKE' ),
+            array( 'key' => '_apc_consignment_number', 'value' => $today_compact, 'compare' => 'LIKE' ),
+        ),
+    );
+
+    $orders_by_apc_date = wc_get_orders( array_merge( $base_query, array(
+        'meta_query' => $today_meta_query,
+    ) ) );
+    $orders_modified_today = wc_get_orders( array_merge( $base_query, array(
+        'date_modified' => '>=' . $today,
+        'meta_query'     => $active_meta_query,
+    ) ) );
+    $orders = array_merge( $orders_by_apc_date, $orders_modified_today );
 
     $labeled_orders = array();
+    $seen_order_ids = array();
     foreach ( $orders as $order ) {
         if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) ) {
             continue;
         }
 
-        $booked_at = (string) $order->get_meta( '_apc_booked_at' );
-        $consignment = trim( (string) $order->get_meta( '_apc_consignment_number' ) );
-        $order_id    = trim( (string) $order->get_meta( '_apc_order_id' ) );
-        if ( $consignment === '' && $order_id === '' ) {
+        $order_id     = (int) $order->get_id();
+        $consignment  = trim( (string) $order->get_meta( '_apc_consignment_number' ) );
+        $apc_order_id = trim( (string) $order->get_meta( '_apc_order_id' ) );
+        if ( isset( $seen_order_ids[ $order_id ] ) || ( $consignment === '' && $apc_order_id === '' ) ) {
             continue;
         }
 
-        if ( strpos( $booked_at, $today ) === 0 ) {
-            $labeled_orders[] = $order;
-            continue;
-        }
+        $booked_at         = (string) $order->get_meta( '_apc_booked_at' );
+        $date_modified     = $order->get_date_modified();
+        $modified_today    = $date_modified && $date_modified->date( 'Y-m-d' ) === $today;
+        $booked_today      = strpos( $booked_at, $today ) === 0;
+        $consignment_today = strpos( $consignment, $today_compact ) === 0;
 
-        if ( strpos( $consignment, $today_compact ) === 0 ) {
+        if ( $booked_today || $consignment_today || $modified_today ) {
             $labeled_orders[] = $order;
+            $seen_order_ids[ $order_id ] = true;
         }
     }
 
     usort( $labeled_orders, function( $order_a, $order_b ) {
+        $modified_a = $order_a->get_date_modified();
+        $modified_b = $order_b->get_date_modified();
         return strcmp(
-            (string) $order_b->get_meta( '_apc_booked_at' ),
-            (string) $order_a->get_meta( '_apc_booked_at' )
+            $modified_b ? $modified_b->date( 'Y-m-d H:i:s' ) : '',
+            $modified_a ? $modified_a->date( 'Y-m-d H:i:s' ) : ''
         );
     } );
 
@@ -929,6 +1009,14 @@ function wcfh_render_dashboard_page() {
         }
     }
 
+    $update_notice_key = 'wcfh_update_notice_' . get_current_user_id();
+    $update_notice     = get_transient( $update_notice_key );
+    if ( is_array( $update_notice ) && isset( $update_notice['type'], $update_notice['message'] ) ) {
+        $notice_type    = in_array( $update_notice['type'], array( 'success', 'error', 'warning', 'info' ), true ) ? $update_notice['type'] : 'error';
+        $notice_message = sanitize_text_field( $update_notice['message'] );
+        delete_transient( $update_notice_key );
+    }
+
     $current_view = isset( $_GET['view'] ) ? sanitize_key( $_GET['view'] ) : 'processing';
     if ( $current_view === 'all_recent' ) {
         $current_view = 'all';
@@ -950,7 +1038,7 @@ function wcfh_render_dashboard_page() {
     }
 
     $recent_orders = wc_get_orders( $order_query );
-    $today_labeled_orders = wcfh_get_todays_labeled_orders( $recent_orders );
+    $today_labeled_orders = wcfh_get_todays_labeled_orders( $server_search );
     $today_labels_count   = count( $today_labeled_orders );
     if ( $current_view === 'today_labels' ) {
         $orders = $today_labeled_orders;
@@ -962,6 +1050,33 @@ function wcfh_render_dashboard_page() {
         } ) );
     }
 
+    $just_booked_transient = 'wcfh_just_booked_ids_' . get_current_user_id();
+    $just_booked_ids = get_transient( $just_booked_transient );
+    delete_transient( $just_booked_transient );
+    $just_booked_ids = is_array( $just_booked_ids ) ? array_values( array_filter( array_map( 'absint', $just_booked_ids ) ) ) : array();
+
+    if ( ! empty( $just_booked_ids ) ) {
+        $missing_booked_orders = array();
+        foreach ( $just_booked_ids as $booked_id ) {
+            $already_in_view = false;
+            foreach ( $orders as $order ) {
+                if ( is_object( $order ) && (int) $order->get_id() === $booked_id ) {
+                    $already_in_view = true;
+                    break;
+                }
+            }
+            if ( ! $already_in_view ) {
+                $booked_order = wc_get_order( $booked_id );
+                if ( $booked_order && ! is_a( $booked_order, 'WC_Order_Refund' ) ) {
+                    $missing_booked_orders[] = $booked_order;
+                }
+            }
+        }
+        if ( ! empty( $missing_booked_orders ) ) {
+            $orders = array_merge( $missing_booked_orders, $orders );
+        }
+    }
+
     $next_po        = (int) get_option( 'wcfh_next_po_number', 2952 );
     $casafan_email  = get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' );
     $default_unit_w = max( 0.1, (float) get_option( 'wcfh_apc_default_item_weight', 8.0 ) );
@@ -970,7 +1085,10 @@ function wcfh_render_dashboard_page() {
     $auto_complete_pref = get_option( 'wcfh_auto_complete_orders', 'no' );
     ?>
     <div class="wrap">
-        <h1 class="wp-heading-inline">Henley Fan Fulfillment Hub</h1>
+        <h1 class="wp-heading-inline">
+            Henley Fan Fulfillment Hub
+            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_check_install_hub_update' ), 'wcfh_check_install_hub_update' ) ); ?>" class="page-title-action">Check &amp; Install Hub Update</a>
+        </h1>
         <p>Select orders below to email sequential <strong>Casafan POs</strong> (Next: <code>Casafan PO <?php echo esc_html( $next_po ); ?></code> to <code><?php echo esc_html( $casafan_email ); ?></code>) or generate <strong>APC Hypaship Labels</strong>.</p>
 
         <?php if ( ! empty( $notice_message ) ) : ?>
@@ -1178,7 +1296,7 @@ function wcfh_render_dashboard_page() {
                                 data-wc-status="<?php echo esc_attr( $wc_status ); ?>"
                                 data-fulfillment-status="<?php echo esc_attr( $fulfillment_status ); ?>">
                                 <th scope="row" class="check-column">
-                                    <input type="checkbox" name="order_ids[]" value="<?php echo esc_attr( $order_id ); ?>">
+                                    <input type="checkbox" name="order_ids[]" value="<?php echo esc_attr( $order_id ); ?>" <?php checked( in_array( (int) $order_id, $just_booked_ids, true ) ); ?>>
                                 </th>
                                 <td>
                                     <a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>" target="_blank">
@@ -1394,6 +1512,7 @@ function wcfh_render_dashboard_page() {
                 cb.addEventListener('change', syncSelectAllCheckbox);
             }
         });
+        syncSelectAllCheckbox();
 
         if (searchInput) {
             searchInput.addEventListener('input', applyFilters);
@@ -1871,6 +1990,9 @@ function wcfh_extract_label_from_response( $data, $raw_body ) {
 
 // 7. Send Selected Orders to APC Hypaship API v3
 function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_numbers, $parcel_counts, $parcel_weights, $auto_complete, $delivery_notes = array(), $location_key = 'loc1' ) {
+    $just_booked_transient = 'wcfh_just_booked_ids_' . get_current_user_id();
+    delete_transient( $just_booked_transient );
+
     $location       = wcfh_get_apc_location_config( $location_key );
     $endpoint       = $location['endpoint'];
     $username       = $location['username'];
@@ -2153,6 +2275,14 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 esc_html( wp_strip_all_tags( substr( $resp_body, 0, 300 ) ) )
             );
         }
+    }
+
+    if ( ! empty( $booked_ids ) ) {
+        set_transient(
+            $just_booked_transient,
+            array_values( array_unique( array_map( 'absint', $booked_ids ) ) ),
+            120
+        );
     }
 
     $batch_banner = '';
