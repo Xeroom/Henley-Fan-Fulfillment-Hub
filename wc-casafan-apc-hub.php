@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.24.2
+ * Version: 2.24.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -34,24 +34,27 @@ function wcfh_register_admin_menus() {
     );
 }
 
-add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_check_install_hub_update' );
-function wcfh_handle_check_install_hub_update() {
+add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
+function wcfh_handle_force_hub_update() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
         wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
     }
 
-    check_admin_referer( 'wcfh_check_install_hub_update' );
+    check_admin_referer( 'wcfh_force_hub_update' );
 
-    wp_clean_plugins_cache( true );
     delete_site_transient( 'update_plugins' );
+    wp_clean_plugins_cache( true );
     wp_update_plugins();
 
     $notice_type    = 'success';
-    $notice_message = 'No newer Hub release is available.';
+    $notice_message = 'No newer Hub update is available.';
     $plugin_file    = plugin_basename( __FILE__ );
     $updates        = get_site_transient( 'update_plugins' );
+    $updates        = apply_filters( 'site_transient_update_plugins', $updates );
 
     if ( is_object( $updates ) && ! empty( $updates->response[ $plugin_file ] ) ) {
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/misc.php';
         require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
 
         $skin     = new Automatic_Upgrader_Skin();
@@ -61,14 +64,21 @@ function wcfh_handle_check_install_hub_update() {
         if ( is_wp_error( $result ) ) {
             $notice_type    = 'error';
             $notice_message = implode( ' ', array_map( 'sanitize_text_field', $result->get_error_messages() ) );
-        } elseif ( false === $result ) {
+        } elseif ( false === $result || null === $result ) {
             $errors         = $skin->get_errors();
             $notice_type    = 'error';
             $notice_message = $errors && $errors->has_errors()
                 ? implode( ' ', array_map( 'sanitize_text_field', $errors->get_error_messages() ) )
-                : 'The Hub update could not be installed. Check the site filesystem permissions and try again.';
+                : 'The Hub update was available but could not be installed. Check the site filesystem permissions and try again.';
         } else {
-            $notice_message = 'The Hub update was installed successfully.';
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            $activation_result = activate_plugin( $plugin_file );
+            if ( is_wp_error( $activation_result ) ) {
+                $notice_type    = 'error';
+                $notice_message = implode( ' ', array_map( 'sanitize_text_field', $activation_result->get_error_messages() ) );
+            } else {
+                $notice_message = 'The Hub update was installed and activated successfully.';
+            }
         }
     }
 
@@ -1087,7 +1097,7 @@ function wcfh_render_dashboard_page() {
     <div class="wrap">
         <h1 class="wp-heading-inline">
             Henley Fan Fulfillment Hub
-            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_check_install_hub_update' ), 'wcfh_check_install_hub_update' ) ); ?>" class="page-title-action">Check &amp; Install Hub Update</a>
+            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_force_hub_update' ), 'wcfh_force_hub_update' ) ); ?>" class="page-title-action">Check &amp; Install Hub Update</a>
         </h1>
         <p>Select orders below to email sequential <strong>Casafan POs</strong> (Next: <code>Casafan PO <?php echo esc_html( $next_po ); ?></code> to <code><?php echo esc_html( $casafan_email ); ?></code>) or generate <strong>APC Hypaship Labels</strong>.</p>
 
