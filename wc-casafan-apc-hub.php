@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.24.4
+ * Version: 2.25.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -34,41 +34,167 @@ function wcfh_register_admin_menus() {
     );
 }
 
-add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_check_install_hub_update' );
-function wcfh_handle_check_install_hub_update() {
+add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_update' );
+add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
+function wcfh_get_installed_plugin_version() {
+    $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.0';
+}
+
+function wcfh_get_saved_github_token() {
+    $options = array(
+        get_option( 'git_updater_github_token', '' ),
+        get_option( 'git_updater_github_access_token', '' ),
+        get_option( 'github_access_token', '' ),
+        get_option( 'git_updater', array() ),
+    );
+    foreach ( $options as $option ) {
+        if ( is_string( $option ) && trim( $option ) !== '' ) {
+            return trim( $option );
+        }
+        if ( is_array( $option ) ) {
+            $iterator = new RecursiveIteratorIterator( new RecursiveArrayIterator( $option ) );
+            foreach ( $iterator as $key => $value ) {
+                if ( preg_match( '/github.*token|token.*github/i', (string) $key ) && is_string( $value ) && trim( $value ) !== '' ) {
+                    return trim( $value );
+                }
+            }
+        }
+    }
+
+    return '';
+}
+
+function wcfh_remove_temporary_path( $path ) {
+    if ( is_file( $path ) || is_link( $path ) ) {
+        return unlink( $path );
+    }
+    if ( ! is_dir( $path ) ) {
+        return true;
+    }
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator( $path, FilesystemIterator::SKIP_DOTS ),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ( $iterator as $entry ) {
+        $removed = ! $entry->isLink() && $entry->isDir()
+            ? rmdir( $entry->getPathname() )
+            : unlink( $entry->getPathname() );
+        if ( ! $removed ) {
+            return false;
+        }
+    }
+
+    return rmdir( $path );
+}
+
+function wcfh_handle_force_hub_update() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
         wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
     }
-
     check_admin_referer( 'wcfh_check_install_hub_update' );
 
-    wp_clean_plugins_cache( true );
-    delete_site_transient( 'update_plugins' );
-    wp_update_plugins();
-
-    $notice_type    = 'success';
-    $notice_message = 'No newer Hub release is available.';
-    $plugin_file    = plugin_basename( __FILE__ );
-    $updates        = get_site_transient( 'update_plugins' );
-
-    if ( is_object( $updates ) && ! empty( $updates->response[ $plugin_file ] ) ) {
-        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
-
-        $skin     = new Automatic_Upgrader_Skin();
-        $upgrader = new Plugin_Upgrader( $skin );
-        $result   = $upgrader->upgrade( $plugin_file );
-
-        if ( is_wp_error( $result ) ) {
-            $notice_type    = 'error';
-            $notice_message = implode( ' ', array_map( 'sanitize_text_field', $result->get_error_messages() ) );
-        } elseif ( false === $result ) {
-            $errors         = $skin->get_errors();
-            $notice_type    = 'error';
-            $notice_message = $errors && $errors->has_errors()
-                ? implode( ' ', array_map( 'sanitize_text_field', $errors->get_error_messages() ) )
-                : 'The Hub update could not be installed. Check the site filesystem permissions and try again.';
+    $current_ver = wcfh_get_installed_plugin_version();
+    $raw_url     = 'https://raw.githubusercontent.com/Xeroom/Henley-Fan-Fulfillment-Hub/main/wc-casafan-apc-hub.php?t=' . time();
+    $version_res = wp_remote_get( $raw_url, array( 'timeout' => 30, 'headers' => array( 'Cache-Control' => 'no-cache' ) ) );
+    $notice_type = 'error';
+    if ( is_wp_error( $version_res ) ) {
+        $notice_message = 'Could not check the latest Hub version: ' . $version_res->get_error_message();
+    } elseif ( wp_remote_retrieve_response_code( $version_res ) < 200 || wp_remote_retrieve_response_code( $version_res ) >= 300 ) {
+        $notice_message = 'Could not check the latest Hub version (HTTP ' . wp_remote_retrieve_response_code( $version_res ) . ').';
+    } else {
+        $body = wp_remote_retrieve_body( $version_res );
+        if ( ! preg_match( '/^\s*\*\s*Version:\s*([^\r\n]+)/m', $body, $m ) ) {
+            $notice_message = 'The latest Hub version could not be read from GitHub.';
         } else {
-            $notice_message = 'The Hub update was installed successfully.';
+            $remote_ver = trim( $m[1] );
+            if ( ! version_compare( $remote_ver, $current_ver, '>' ) ) {
+                $notice_type    = 'success';
+                $notice_message = 'Already running the latest version (v' . $current_ver . ').';
+            } else {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+                $temp_file = wp_tempnam( 'wcfh-hub-update' );
+                $temp_zip  = $temp_file ? $temp_file . '.zip' : '';
+                $temp_dir = trailingslashit( get_temp_dir() ) . 'wcfh-hub-update-' . wp_generate_uuid4();
+                if ( ! $temp_file || ! rename( $temp_file, $temp_zip ) || ! wp_mkdir_p( $temp_dir ) ) {
+                    $notice_message = 'Could not prepare temporary storage for the Hub update.';
+                    if ( ! wcfh_remove_temporary_path( $temp_file ) || ! wcfh_remove_temporary_path( $temp_zip ) || ! wcfh_remove_temporary_path( $temp_dir ) ) {
+                        $notice_message .= ' Temporary file cleanup was incomplete.';
+                    }
+                } else {
+                    $headers = array( 'User-Agent' => 'WordPress', 'Accept' => 'application/vnd.github+json' );
+                    $token   = wcfh_get_saved_github_token();
+                    if ( $token !== '' ) {
+                        $headers['Authorization'] = 'Bearer ' . $token;
+                    }
+                    $download = wp_remote_get( 'https://api.github.com/repos/Xeroom/Henley-Fan-Fulfillment-Hub/zipball/main', array(
+                        'timeout'  => 120,
+                        'stream'   => true,
+                        'filename' => $temp_zip,
+                        'headers'  => $headers,
+                    ) );
+                    $download_code = is_wp_error( $download ) ? 0 : wp_remote_retrieve_response_code( $download );
+                    $install_error = '';
+                    if ( is_wp_error( $download ) ) {
+                        $install_error = $download->get_error_message();
+                    } elseif ( $download_code < 200 || $download_code >= 300 ) {
+                        $install_error = 'GitHub returned HTTP ' . $download_code . ' while downloading the update.';
+                    } else {
+                        global $wp_filesystem;
+                        if ( ! WP_Filesystem() ) {
+                            $install_error = 'Could not initialize the WordPress filesystem.';
+                        } else {
+                            $unzip_result = unzip_file( $temp_zip, $temp_dir );
+                            if ( is_wp_error( $unzip_result ) ) {
+                                $install_error = implode( ' ', $unzip_result->get_error_messages() );
+                            } else {
+                                $plugin_source = '';
+                                $iterator = new RecursiveIteratorIterator(
+                                    new RecursiveDirectoryIterator( $temp_dir, FilesystemIterator::SKIP_DOTS ),
+                                    RecursiveIteratorIterator::SELF_FIRST
+                                );
+                                foreach ( $iterator as $path => $file ) {
+                                    if ( $file->isDir() && ! $file->isLink() && $wp_filesystem->exists( trailingslashit( $path ) . basename( __FILE__ ) ) ) {
+                                        $plugin_source = trailingslashit( $path );
+                                        break;
+                                    }
+                                }
+                                if ( $plugin_source === '' ) {
+                                    $install_error = 'The downloaded archive did not contain the Hub plugin file.';
+                                } else {
+                                    $archive_data = get_file_data( $plugin_source . basename( __FILE__ ), array( 'Version' => 'Version' ) );
+                                    if ( empty( $archive_data['Version'] ) || version_compare( $archive_data['Version'], $remote_ver, '!=' ) ) {
+                                        $install_error = 'The downloaded Hub archive does not match the version reported by GitHub.';
+                                    } else {
+                                        $copy_result = copy_dir( $plugin_source, plugin_dir_path( __FILE__ ) );
+                                        if ( is_wp_error( $copy_result ) ) {
+                                            $install_error = implode( ' ', $copy_result->get_error_messages() );
+                                        } elseif ( ! $copy_result ) {
+                                            $install_error = 'WordPress could not copy the updated Hub files into the existing plugin folder.';
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    $dir_cleanup_ok = wcfh_remove_temporary_path( $temp_dir );
+                    $zip_cleanup_ok = wcfh_remove_temporary_path( $temp_zip );
+                    if ( $install_error === '' ) {
+                        wp_clean_plugins_cache( true );
+                        delete_site_transient( 'update_plugins' );
+                        $notice_type    = 'success';
+                        $notice_message = 'Updated Henley Fan Fulfillment Hub from v' . $current_ver . ' to v' . $remote_ver . '!';
+                        if ( ! $dir_cleanup_ok || ! $zip_cleanup_ok ) {
+                            $notice_message .= ' Warning: temporary update files could not all be removed.';
+                        }
+                    } else {
+                        $notice_message = 'The Hub update could not be installed: ' . $install_error;
+                        if ( ! $dir_cleanup_ok || ! $zip_cleanup_ok ) {
+                            $notice_message .= ' Temporary file cleanup was incomplete.';
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -961,6 +1087,344 @@ function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
     );
 }
 
+function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
+    $pages = array();
+    $content = '';
+    $y = 0;
+    $text = function( $value, $x, $baseline, $size = 10, $bold = false ) use ( &$content ) {
+        $value = (string) $value;
+        if ( function_exists( 'iconv' ) ) {
+            $converted = iconv( 'UTF-8', 'Windows-1252//TRANSLIT//IGNORE', $value );
+            if ( $converted !== false ) {
+                $value = $converted;
+            }
+        }
+        $value = preg_replace( '/[^\x20-\x7E\x80-\xFF]/', '', $value );
+        $value = str_replace( array( '\\', '(', ')' ), array( '\\\\', '\\(', '\\)' ), $value );
+        $font = $bold ? 'F2' : 'F1';
+        $content .= sprintf( "BT /%s %d Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET\n", $font, $size, $x, $baseline, $value );
+    };
+    $line = function( $x1, $y1, $x2, $y2 ) use ( &$content ) {
+        $content .= sprintf( "0.6 w %.2f %.2f m %.2f %.2f l S\n", $x1, $y1, $x2, $y2 );
+    };
+    $current_order_number = '';
+    $new_page = function( $continued, $order_number ) use ( &$pages, &$content, &$y, $text, $line ) {
+        if ( $content !== '' ) {
+            $pages[] = $content;
+        }
+        $content = '';
+        $y = 800;
+        $text( 'DELIVERY NOTE / PICKING SLIP' . ( $continued ? ' (continued)' : '' ), 40, $y, 17, true );
+        $y -= 24;
+        $text( 'Henley Fan', 40, $y, 12, true );
+        $text( 'Order #' . $order_number, 390, $y, 12, true );
+        $y -= 12;
+        $line( 40, $y, 555, $y );
+        $y -= 20;
+    };
+    $write_wrapped = function( $value, $x, $max_chars, $size = 10, $leading = 13 ) use ( &$y, $text, $new_page, &$current_order_number ) {
+        $value = trim( preg_replace( '/\s+/', ' ', (string) $value ) );
+        if ( $value === '' ) {
+            return;
+        }
+        $wrapped = wordwrap( $value, $max_chars, "\n", true );
+        foreach ( explode( "\n", $wrapped ) as $wrapped_line ) {
+            if ( $y < 100 ) {
+                $new_page( true, $current_order_number );
+            }
+            $text( $wrapped_line, $x, $y, $size );
+            $y -= $leading;
+        }
+    };
+    $section = function( $label, $value, $x = 40 ) use ( &$y, $text, $write_wrapped, $new_page, &$current_order_number ) {
+        if ( $y < 120 ) {
+            $new_page( true, $current_order_number );
+        }
+        $text( $label, $x, $y, 10, true );
+        $y -= 14;
+        $write_wrapped( $value, $x, 84, 9, 12 );
+        $y -= 4;
+    };
+
+    foreach ( (array) $delivery_notes as $note ) {
+        $order_number = (string) $note['order_number'];
+        $current_order_number = $order_number;
+        $new_page( false, $order_number );
+        $text( 'Date: ' . $note['date'], 40, $y, 10 );
+        $y -= 17;
+        $text( 'Casafan PO: ' . ( $note['po'] !== '' ? $note['po'] : '—' ), 40, $y, 10 );
+        $text( 'Xero Inv: ' . ( $note['xero'] !== '' ? $note['xero'] : '—' ), 300, $y, 10 );
+        $y -= 15;
+        $text( 'APC Consignment #: ' . ( $note['consignment'] !== '' ? $note['consignment'] : '—' ), 40, $y, 10 );
+        $y -= 22;
+
+        $section( 'DELIVER TO', implode( ', ', array_filter( $note['address'] ) ) );
+        if ( $note['phone'] !== '' ) {
+            if ( $y < 100 ) {
+                $new_page( true, $order_number );
+            }
+            $text( 'Phone: ' . $note['phone'], 40, $y, 9 );
+            $y -= 15;
+        }
+        $section( 'DELIVERY INSTRUCTIONS', $note['instructions'] );
+        if ( $note['partial'] ) {
+            if ( $y < 120 ) {
+                $new_page( true, $order_number );
+            }
+            $text( 'PARTIAL SHIPMENT', 40, $y, 12, true );
+            $y -= 22;
+        }
+
+        if ( $y < 180 ) {
+            $new_page( true, $order_number );
+        }
+        $y -= 2;
+        $line( 40, $y, 555, $y );
+        $y -= 16;
+        $text( 'Picked [ ]', 40, $y, 9, true );
+        $text( 'Qty', 130, $y, 9, true );
+        $text( 'SKU', 175, $y, 9, true );
+        $text( 'Product Description', 280, $y, 9, true );
+        $y -= 10;
+        $line( 40, $y, 555, $y );
+        $y -= 17;
+
+        foreach ( $note['items'] as $item ) {
+            $description_lines = explode( "\n", wordwrap( $item['description'], 45, "\n", true ) );
+            $row_height = max( 16, count( $description_lines ) * 12 );
+            if ( $y - $row_height < 95 ) {
+                $new_page( true, $order_number );
+                $text( 'Picked [ ]', 40, $y, 9, true );
+                $text( 'Qty', 130, $y, 9, true );
+                $text( 'SKU', 175, $y, 9, true );
+                $text( 'Product Description', 280, $y, 9, true );
+                $y -= 16;
+                $line( 40, $y, 555, $y );
+                $y -= 17;
+            }
+            $content .= sprintf( "0.7 w 42 %.2f 9 9 re S\n", $y - 2 );
+            $text( (string) $item['quantity'], 130, $y, 9 );
+            $text( $item['sku'], 175, $y, 9 );
+            foreach ( $description_lines as $description_line ) {
+                $text( $description_line, 280, $y, 9 );
+                $y -= 12;
+            }
+            $y -= max( 4, 16 - count( $description_lines ) * 12 );
+            $line( 40, $y + 3, 555, $y + 3 );
+        }
+
+        if ( $y < 95 ) {
+            $new_page( true, $order_number );
+        }
+        $y = min( $y, 85 );
+        $line( 40, $y, 555, $y );
+        $y -= 22;
+        $text( 'Warehouse sign-off: ______________________________', 40, $y, 9 );
+        $text( 'Date: ______________', 360, $y, 9 );
+        $y -= 18;
+        $text( 'Checked by: ______________________________________', 40, $y, 9 );
+        $text( 'Time: ______________', 360, $y, 9 );
+    }
+
+    if ( $content !== '' ) {
+        $pages[] = $content;
+    }
+    if ( empty( $pages ) ) {
+        return new WP_Error( 'wcfh_empty_delivery_notes', 'No delivery notes were available to generate.' );
+    }
+
+    $objects = array();
+    $page_ids = array();
+    $page_count = count( $pages );
+    $font_regular_id = 3 + ( 2 * $page_count );
+    $font_bold_id = $font_regular_id + 1;
+    foreach ( $pages as $index => $page_content ) {
+        $page_id = 3 + ( 2 * $index );
+        $stream_id = $page_id + 1;
+        $page_ids[] = $page_id . ' 0 R';
+        $objects[ $page_id ] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ' . $font_regular_id . ' 0 R /F2 ' . $font_bold_id . ' 0 R >> >> /Contents ' . $stream_id . ' 0 R >>';
+        $objects[ $stream_id ] = '<< /Length ' . strlen( $page_content ) . " >>\nstream\n" . $page_content . "endstream";
+    }
+    $objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    $objects[2] = '<< /Type /Pages /Kids [ ' . implode( ' ', $page_ids ) . ' ] /Count ' . $page_count . ' >>';
+    $objects[ $font_regular_id ] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+    $objects[ $font_bold_id ] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+    ksort( $objects );
+
+    $pdf = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+    $offsets = array( 0 );
+    foreach ( $objects as $object_id => $object ) {
+        $offsets[ $object_id ] = strlen( $pdf );
+        $pdf .= $object_id . " 0 obj\n" . $object . "\nendobj\n";
+    }
+    $xref_offset = strlen( $pdf );
+    $object_total = max( array_keys( $objects ) ) + 1;
+    $pdf .= "xref\n0 " . $object_total . "\n0000000000 65535 f \n";
+    for ( $object_id = 1; $object_id < $object_total; $object_id++ ) {
+        $pdf .= sprintf( "%010d 00000 n \n", isset( $offsets[ $object_id ] ) ? $offsets[ $object_id ] : 0 );
+    }
+    $pdf .= "trailer\n<< /Size " . $object_total . " /Root 1 0 R >>\nstartxref\n" . $xref_offset . "\n%%EOF";
+
+    return $pdf;
+}
+
+function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instructions, $posted_po, $posted_xero, $target, $send_email ) {
+    if ( ! in_array( $target, array( 'loc1', 'loc2' ), true ) ) {
+        return new WP_Error( 'wcfh_invalid_delivery_note_target', 'Select a valid APC despatch destination.' );
+    }
+    $location = wcfh_get_apc_location_config( $target );
+    $recipients = $send_email ? wcfh_get_apc_despatch_recipients( $location ) : array();
+    if ( is_wp_error( $recipients ) ) {
+        return $recipients;
+    }
+
+    $notes = array();
+    $orders = array();
+    foreach ( array_values( array_unique( array_filter( array_map( 'absint', (array) $order_ids ) ) ) ) as $order_id ) {
+        $order = wc_get_order( $order_id );
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            return new WP_Error( 'wcfh_invalid_delivery_note_order', sprintf( 'Order ID %d could not be loaded.', $order_id ) );
+        }
+
+        $item_selection = isset( $posted_items[ $order_id ] ) && is_array( $posted_items[ $order_id ] ) ? $posted_items[ $order_id ] : array();
+        $items = array();
+        $partial = false;
+        foreach ( $order->get_items( 'line_item' ) as $item_id => $item ) {
+            $ordered_qty = max( 1, (int) $item->get_quantity() );
+            $selection = isset( $item_selection[ $item_id ] ) && is_array( $item_selection[ $item_id ] ) ? $item_selection[ $item_id ] : null;
+            $include = $selection === null || ! empty( $selection['include'] );
+            $quantity = $selection !== null && isset( $selection['qty'] ) ? absint( $selection['qty'] ) : $ordered_qty;
+            $quantity = min( $ordered_qty, max( 1, $quantity ) );
+            if ( ! $include || $quantity < $ordered_qty ) {
+                $partial = true;
+            }
+            $product = $item->get_product();
+            $sku = $product && $product->get_sku() ? (string) $product->get_sku() : 'NO-SKU';
+            $items[] = array(
+                'quantity'    => $include ? $quantity : 0,
+                'sku'          => $sku,
+                'description' => $include ? (string) $item->get_name() : '[NOT INCLUDED] ' . (string) $item->get_name(),
+            );
+        }
+        if ( empty( $items ) ) {
+            return new WP_Error( 'wcfh_empty_delivery_note_order', sprintf( 'Order #%s has no product line items.', $order->get_order_number() ) );
+        }
+
+        $get_address_value = function( $method ) use ( $order ) {
+            $shipping = 'get_shipping_' . $method;
+            $billing = 'get_billing_' . $method;
+            $value = method_exists( $order, $shipping ) ? $order->$shipping() : '';
+            return $value !== '' ? (string) $value : ( method_exists( $order, $billing ) ? (string) $order->$billing() : '' );
+        };
+        $country_code = $get_address_value( 'country' );
+        $country = $country_code;
+        if ( $country_code !== '' && function_exists( 'WC' ) && WC()->countries && isset( WC()->countries->countries[ $country_code ] ) ) {
+            $country = WC()->countries->countries[ $country_code ];
+        }
+        $address = array_filter( array(
+            $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name(),
+            $get_address_value( 'company' ),
+            $get_address_value( 'address_1' ),
+            $get_address_value( 'address_2' ),
+            trim( $get_address_value( 'city' ) . ( $get_address_value( 'state' ) !== '' ? ', ' . $get_address_value( 'state' ) : '' ) ),
+            trim( $get_address_value( 'postcode' ) . ( $country !== '' ? ', ' . $country : '' ) ),
+        ) );
+        $phone = method_exists( $order, 'get_shipping_phone' ) ? (string) $order->get_shipping_phone() : '';
+        if ( $phone === '' ) {
+            $phone = (string) $order->get_meta( '_shipping_phone' );
+        }
+        if ( $phone === '' ) {
+            $phone = (string) $order->get_billing_phone();
+        }
+        $date = $order->get_date_created();
+        $po = isset( $posted_po[ $order_id ] ) ? sanitize_text_field( wp_unslash( $posted_po[ $order_id ] ) ) : (string) $order->get_meta( '_casafan_po_number' );
+        $xero = isset( $posted_xero[ $order_id ] ) ? sanitize_text_field( wp_unslash( $posted_xero[ $order_id ] ) ) : (string) $order->get_meta( '_xero_invoice_number' );
+        if ( $xero === '' ) {
+            $xero = (string) $order->get_meta( '_wc_xero_invoice_id' );
+        }
+        if ( isset( $posted_instructions[ $order_id ] ) ) {
+            $instructions = sanitize_textarea_field( wp_unslash( $posted_instructions[ $order_id ] ) );
+        } else {
+            $instructions = (string) $order->get_meta( '_apc_delivery_instructions' );
+            if ( $instructions === '' ) {
+                $instructions = wcfh_build_delivery_instructions( $order );
+            }
+        }
+        $notes[] = array(
+            'order_number' => (string) $order->get_order_number(),
+            'date'         => $date ? $date->date( 'd M Y' ) : current_time( 'd M Y' ),
+            'po'           => $po,
+            'xero'         => $xero,
+            'consignment'  => (string) ( $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ) ),
+            'address'      => $address,
+            'phone'        => $phone,
+            'instructions' => $instructions,
+            'items'        => $items,
+            'partial'      => $partial,
+        );
+        $orders[] = $order;
+    }
+    if ( empty( $notes ) ) {
+        return new WP_Error( 'wcfh_no_delivery_note_orders', 'Select at least one order for delivery notes.' );
+    }
+
+    $pdf = wcfh_build_delivery_notes_pdf( $notes );
+    if ( is_wp_error( $pdf ) ) {
+        return $pdf;
+    }
+    if ( ! $send_email ) {
+        return array( 'pdf' => $pdf );
+    }
+
+    $temp_dir = trailingslashit( get_temp_dir() ) . 'wcfh-dn-' . wp_generate_uuid4();
+    if ( ! wp_mkdir_p( $temp_dir ) ) {
+        return new WP_Error( 'wcfh_dn_temp_dir_failed', 'Could not create temporary storage for the delivery note PDF.' );
+    }
+    $temp_pdf = trailingslashit( $temp_dir ) . 'Henley-Fan-Delivery-Notes.pdf';
+    if ( file_put_contents( $temp_pdf, $pdf, LOCK_EX ) !== strlen( $pdf ) ) {
+        $cleanup_ok = wcfh_remove_temporary_path( $temp_dir );
+        $message = 'Could not prepare the delivery note PDF for email.';
+        if ( ! $cleanup_ok ) {
+            $message .= ' Temporary file cleanup was incomplete.';
+        }
+        return new WP_Error( 'wcfh_dn_temp_pdf_failed', $message );
+    }
+    $sent = wp_mail(
+        $recipients,
+        sprintf( 'Delivery notes / picking slips for %s (%d orders)', $location['name'], count( $notes ) ),
+        sprintf( 'Please find the merged delivery notes / picking slips attached for %s.', $location['name'] ),
+        array( 'Content-Type: text/plain; charset=UTF-8' ),
+        array( $temp_pdf )
+    );
+    $deleted = ! file_exists( $temp_pdf ) || unlink( $temp_pdf );
+    $dir_removed = ! is_dir( $temp_dir ) || rmdir( $temp_dir );
+    if ( ! $sent ) {
+        $message = sprintf( 'WordPress could not email the delivery note PDF to %s. Check the WordPress mail configuration.', implode( ', ', $recipients ) );
+        if ( ! $deleted || ! $dir_removed ) {
+            $message .= ' Temporary file cleanup was incomplete.';
+        }
+        return new WP_Error( 'wcfh_dn_email_failed', $message );
+    }
+
+    $metadata_failures = array();
+    foreach ( $orders as $order ) {
+        $order->update_meta_data( '_wcfh_dn_sent_to', $location['key'] );
+        $order->add_order_note( sprintf( 'Delivery note / picking slip PDF emailed to %s (%s).', $location['name'], implode( ', ', $recipients ) ) );
+        if ( ! $order->save() ) {
+            $metadata_failures[] = '#' . $order->get_order_number();
+        }
+    }
+    $message = sprintf( 'Emailed delivery notes for %d order(s) to %s.', count( $orders ), $location['name'] );
+    if ( ! empty( $metadata_failures ) ) {
+        $message .= ' Email was sent, but delivery-note metadata could not be saved for: ' . implode( ', ', $metadata_failures ) . '.';
+    }
+    if ( ! $deleted || ! $dir_removed ) {
+        $message .= ' Warning: temporary PDF cleanup was incomplete.';
+    }
+
+    return array( 'message' => $message );
+}
+
 // 5. Render Main Fulfillment Hub Dashboard
 function wcfh_render_dashboard_page() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
@@ -984,6 +1448,7 @@ function wcfh_render_dashboard_page() {
         $parcel_counts  = isset( $_POST['parcel_count'] ) ? (array) $_POST['parcel_count'] : array();
         $parcel_weights = isset( $_POST['parcel_weight'] ) ? (array) $_POST['parcel_weight'] : array();
         $delivery_notes = isset( $_POST['delivery_instructions'] ) ? (array) $_POST['delivery_instructions'] : array();
+        $dn_items       = isset( $_POST['dn_items'] ) ? wp_unslash( (array) $_POST['dn_items'] ) : array();
         if ( empty( $order_ids ) ) {
             $notice_message = 'Please select at least one order using the checkboxes on the left.';
             $notice_type    = 'error';
@@ -1006,6 +1471,21 @@ function wcfh_render_dashboard_page() {
         } elseif ( $action === 'email_apc_labels' ) {
             $notice_message = 'Please enable JavaScript to merge and email APC labels.';
             $notice_type    = 'error';
+        } elseif ( in_array( $action, array( 'email_delivery_notes', 'download_delivery_notes' ), true ) ) {
+            $target = isset( $_POST['wcfh_despatch_target'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_despatch_target'] ) ) : '';
+            $result = wcfh_prepare_delivery_notes( $order_ids, $dn_items, $delivery_notes, $po_numbers, $xero_invoices, $target, $action === 'email_delivery_notes' );
+            if ( is_wp_error( $result ) ) {
+                $notice_message = $result->get_error_message();
+                $notice_type    = 'error';
+            } elseif ( $action === 'download_delivery_notes' ) {
+                header( 'Content-Type: application/pdf' );
+                header( 'Content-Disposition: inline; filename="Henley-Fan-Delivery-Notes.pdf"' );
+                header( 'Content-Length: ' . strlen( $result['pdf'] ) );
+                echo $result['pdf'];
+                exit;
+            } else {
+                $notice_message = $result['message'];
+            }
         }
     }
 
@@ -1087,7 +1567,7 @@ function wcfh_render_dashboard_page() {
     <div class="wrap">
         <h1 class="wp-heading-inline">
             Henley Fan Fulfillment Hub
-            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_check_install_hub_update' ), 'wcfh_check_install_hub_update' ) ); ?>" class="page-title-action">Check &amp; Install Hub Update</a>
+            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_force_hub_update' ), 'wcfh_check_install_hub_update' ) ); ?>" class="page-title-action">🔄 Check &amp; Install Hub Update (v<?php echo esc_html( wcfh_get_installed_plugin_version() ); ?>)</a>
         </h1>
         <p>Select orders below to email sequential <strong>Casafan POs</strong> (Next: <code>Casafan PO <?php echo esc_html( $next_po ); ?></code> to <code><?php echo esc_html( $casafan_email ); ?></code>) or generate <strong>APC Hypaship Labels</strong>.</p>
 
@@ -1150,6 +1630,12 @@ function wcfh_render_dashboard_page() {
                     </select>
                     <button type="submit" id="wcfh-email-apc-labels-btn" name="wcfh_action" value="email_apc_labels" class="button button-secondary">
                         ✉ Send Selected Labels (1 PDF)
+                    </button>
+                    <button type="submit" name="wcfh_action" value="email_delivery_notes" class="button">
+                        📋 Email Delivery Notes (1 PDF)
+                    </button>
+                    <button type="submit" name="wcfh_action" value="download_delivery_notes" class="button" formtarget="_blank">
+                        🖨️ Preview/Print Delivery Notes
                     </button>
 
                     <div style="display: flex; flex-wrap: wrap; align-items: center;">
@@ -1250,6 +1736,7 @@ function wcfh_render_dashboard_page() {
                                 $apc_location_key  = $order->get_meta( '_apc_location' ) ?: 'loc1';
                                 $apc_location      = wcfh_get_apc_location_config( $apc_location_key );
                                 $apc_labels_emailed_to = $order->get_meta( '_apc_labels_emailed_to' );
+                                $dn_sent_to        = $order->get_meta( '_wcfh_dn_sent_to' );
                                 $apc_cancelled_ref = $order->get_meta( '_apc_last_cancelled_consignment' );
 
                                 $saved_instr     = $order->get_meta( '_apc_delivery_instructions' );
@@ -1268,7 +1755,15 @@ function wcfh_render_dashboard_page() {
                                     $calc_weight += ( $unit_w * $qty );
 
                                     $skus_list[]  = $sku;
-                                    $items_html[] = sprintf( '<strong>%dx</strong> %s <code>[%s]</code>', $qty, esc_html( $item->get_name() ), esc_html( $sku ) );
+                                    $item_id = (int) $item->get_id();
+                                    $items_html[] = sprintf(
+                                        '<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" style="width:60px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
+                                        (int) $order_id,
+                                        $item_id,
+                                        $qty,
+                                        esc_html( $item->get_name() ),
+                                        esc_html( $sku )
+                                    );
                                 }
 
                                 $default_boxes = max( 1, $total_qty );
@@ -1356,6 +1851,13 @@ function wcfh_render_dashboard_page() {
                                     <?php if ( $sent_po ) : ?>
                                         <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             ✓ <?php echo esc_html( $sent_po ); ?>
+                                        </span><br>
+                                    <?php endif; ?>
+                                    <?php if ( in_array( $dn_sent_to, array( 'loc1', 'loc2' ), true ) ) :
+                                        $dn_location = wcfh_get_apc_location_config( $dn_sent_to );
+                                    ?>
+                                        <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:10px; margin-bottom:3px;">
+                                            📋 DN Sent (<?php echo esc_html( $dn_location['name'] ); ?>)
                                         </span><br>
                                     <?php endif; ?>
 
