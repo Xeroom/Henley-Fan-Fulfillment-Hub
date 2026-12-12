@@ -240,6 +240,7 @@ function wcfh_register_settings() {
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_name', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'The Henley Fan Company Ltd' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_address', array( 'sanitize_callback' => 'sanitize_textarea_field', 'default' => "Unit 1, 22 Harrison Close\nTwyford, Berkshire, RG10 0LL" ) );
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_phone', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '01256 636 509' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_fulfillment_admin_name', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_web', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'www.henleyfan.com' ) );
 }
 
@@ -475,6 +476,13 @@ function wcfh_render_settings_page() {
                         L: <input type="number" min="1" name="wcfh_apc_default_length" value="<?php echo esc_attr( get_option( 'wcfh_apc_default_length', 40 ) ); ?>" class="small-text" /> &times;
                         W: <input type="number" min="1" name="wcfh_apc_default_width" value="<?php echo esc_attr( get_option( 'wcfh_apc_default_width', 40 ) ); ?>" class="small-text" /> &times;
                         H: <input type="number" min="1" name="wcfh_apc_default_height" value="<?php echo esc_attr( get_option( 'wcfh_apc_default_height', 30 ) ); ?>" class="small-text" /> cm
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Fulfillment Admin Name</th>
+                    <td>
+                        <input type="text" name="wcfh_fulfillment_admin_name" value="<?php echo esc_attr( get_option( 'wcfh_fulfillment_admin_name', '' ) ); ?>" class="regular-text" />
+                        <p class="description">Signs off the covering email sent to despatchers ("Best regards, ...").</p>
                     </td>
                 </tr>
                 <tr>
@@ -1015,6 +1023,27 @@ function wcfh_ajax_email_merged_apc_labels() {
     wp_send_json_success( $result );
 }
 
+function wcfh_get_posted_special_comments() {
+    return isset( $_POST['wcfh_special_comments'] ) ? trim( sanitize_textarea_field( wp_unslash( $_POST['wcfh_special_comments'] ) ) ) : '';
+}
+
+// Shared HTML covering email for despatchers; $details_html is pre-escaped markup shown after the greeting.
+function wcfh_build_despatch_email_html( $what, $details_html = '' ) {
+    $admin    = trim( (string) get_option( 'wcfh_fulfillment_admin_name', '' ) );
+    $comments = wcfh_get_posted_special_comments();
+    $html     = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#222;max-width:640px">';
+    $html    .= '<p>Dear Despatch,</p>';
+    $html    .= '<p>Please find attached ' . esc_html( $what ) . ' for today\'s orders.</p>';
+    if ( $comments !== '' ) {
+        $html .= '<div style="background:#fff6d6;border-left:4px solid #e0a800;padding:10px 14px;margin:14px 0"><strong>Special comments:</strong><br>' . nl2br( esc_html( $comments ) ) . '</div>';
+    }
+    $html .= $details_html;
+    $html .= '<p>If you have any queries please contact me.</p>';
+    $html .= '<p>Best regards,' . ( $admin !== '' ? '<br><strong>' . esc_html( $admin ) . '</strong>' : '' ) . '</p></div>';
+
+    return $html;
+}
+
 function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
     if ( ! in_array( $target_location_key, array( 'loc1', 'loc2' ), true ) ) {
         return new WP_Error( 'wcfh_invalid_despatch_target', 'Select a valid APC despatch destination.' );
@@ -1081,11 +1110,10 @@ function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
             esc_html( $row['waybill'] )
         );
     }
-    $body = sprintf(
-        '<p>Please find the merged APC label PDF attached for %s.</p><table style="border-collapse:collapse"><thead><tr><th style="border:1px solid #ccc;padding:6px">Order #</th><th style="border:1px solid #ccc;padding:6px">Customer Name</th><th style="border:1px solid #ccc;padding:6px">Postcode</th><th style="border:1px solid #ccc;padding:6px">Box Count</th><th style="border:1px solid #ccc;padding:6px">APC Waybill</th></tr></thead><tbody>%s</tbody></table>',
-        esc_html( $location['name'] ),
+    $body = wcfh_build_despatch_email_html( 'APC labels', sprintf(
+        '<table style="border-collapse:collapse;margin:14px 0"><thead><tr><th style="border:1px solid #ccc;padding:6px">Order #</th><th style="border:1px solid #ccc;padding:6px">Customer Name</th><th style="border:1px solid #ccc;padding:6px">Postcode</th><th style="border:1px solid #ccc;padding:6px">Box Count</th><th style="border:1px solid #ccc;padding:6px">APC Waybill</th></tr></thead><tbody>%s</tbody></table>',
         $rows_html
-    );
+    ) );
     $subject      = sprintf( 'APC labels for %s (%d orders)', $location['name'], count( $label_data['rows'] ) );
     $headers      = array( 'Content-Type: text/html; charset=UTF-8' );
     $sent         = wp_mail( $recipients, $subject, $body, $headers, array( $temp_path ) );
@@ -1608,8 +1636,8 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
     $sent = wp_mail(
         $recipients,
         sprintf( 'Delivery notes / picking slips for %s (%d orders)', $location['name'], count( $notes ) ),
-        sprintf( 'Please find the merged delivery notes / picking slips attached for %s.', $location['name'] ),
-        array( 'Content-Type: text/plain; charset=UTF-8' ),
+        wcfh_build_despatch_email_html( 'despatch notes' ),
+        array( 'Content-Type: text/html; charset=UTF-8' ),
         array( $temp_pdf )
     );
     $deleted = ! file_exists( $temp_pdf ) || unlink( $temp_pdf );
@@ -1883,6 +1911,7 @@ function wcfh_render_dashboard_page() {
                             <option value="<?php echo esc_attr( $location['key'] ); ?>"><?php echo esc_html( 'Email Labels to ' . $location['name'] ); ?></option>
                         <?php endforeach; ?>
                     </select>
+                    <textarea name="wcfh_special_comments" rows="2" cols="34" placeholder="Special comments for despatch (added to the covering email)" aria-label="Special comments for the despatch email" style="vertical-align:middle;background:#fffbe6;border-color:#e0a800;"></textarea>
                     <button type="submit" id="wcfh-email-apc-labels-btn" name="wcfh_action" value="email_apc_labels" class="button button-secondary">
                         ✉ Send Selected Labels (1 PDF)
                     </button>
@@ -2457,6 +2486,8 @@ function wcfh_render_dashboard_page() {
                     uploadBody.append('action', 'wcfh_email_merged_apc_labels');
                     uploadBody.append('nonce', nonce);
                     uploadBody.append('target_location', targetLocation);
+                    const commentsField = mainForm.querySelector('textarea[name="wcfh_special_comments"]');
+                    uploadBody.append('wcfh_special_comments', commentsField ? commentsField.value : '');
                     uploadBody.append('order_ids', selectedIds.join(','));
                     uploadBody.append('merged_pdf', new Blob([mergedBytes], { type: 'application/pdf' }), filename);
 
