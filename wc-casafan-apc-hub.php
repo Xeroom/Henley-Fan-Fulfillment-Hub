@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.33.9
+ * Version: 2.33.10
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.9';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.10';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3682,7 +3682,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 'AddressLine2' => wcfh_apc_clean_text( $address_2, 63 ),
                 'City'         => wcfh_apc_clean_text( $city, 31 ),
                 'County'       => wcfh_apc_clean_text( $county ?: $city, 31 ),
-                'PostalCode'   => $postcode,
+                'PostalCode'   => strtoupper( wcfh_apc_clean_text( $postcode, 10 ) ),
                 'CountryCode'  => $country,
                 'Instructions' => wcfh_apc_clean_text( $instructions, 100 ),
                 'Contact'      => array(
@@ -3707,7 +3707,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 'CompanyName'  => wcfh_apc_clean_text( $collection['company'], 34 ),
                 'AddressLine1' => wcfh_apc_clean_text( $collection['address1'], 63 ),
                 'City'         => wcfh_apc_clean_text( $collection['city'], 31 ),
-                'PostalCode'   => $collection['postcode'],
+                'PostalCode'   => strtoupper( wcfh_apc_clean_text( $collection['postcode'], 10 ) ),
                 'CountryCode'  => 'GB',
                 'Contact'      => array(
                     'PersonName'  => wcfh_apc_clean_text( $collection['company'], 34 ),
