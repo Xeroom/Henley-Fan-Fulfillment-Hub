@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.26.1
+ * Version: 2.26.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.26.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.26.2';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3278,19 +3278,10 @@ function wcfh_ajax_cancel_apc_consignment() {
         return implode( '; ', $parts );
     };
 
-    $order_item = array(
-        'OrderStatus' => 'Cancelled',
-        'Status'      => 'Cancelled',
-    );
-    if ( ! empty( $apc_order_id ) ) {
-        $order_item['OrderNumber'] = $apc_order_id;
-    }
-    if ( ! empty( $full_waybill ) ) {
-        $order_item['CarrierWaybill'] = $full_waybill;
-    }
+    // APC v3 cancel: PUT Orders/{id} with a CancelOrder body; success replies code 121 (122 = already cancelled).
     $put_body = wp_json_encode( array(
-        'Orders' => array(
-            'Order' => array( $order_item ),
+        'CancelOrder' => array(
+            'Order' => array( 'Status' => 'CANCELLED' ),
         ),
     ) );
     if ( $put_body === false ) {
@@ -3302,6 +3293,10 @@ function wcfh_ajax_cancel_apc_consignment() {
     if ( ! empty( $full_waybill ) ) {
         $candidate_requests[] = array(
             'url'       => $endpoint . '/Orders/' . rawurlencode( $full_waybill ) . '.json?searchtype=CarrierWaybill',
+            'target_id' => $full_waybill,
+        );
+        $candidate_requests[] = array(
+            'url'       => $endpoint . '/Orders/' . rawurlencode( $full_waybill ) . '?searchtype=CarrierWaybill',
             'target_id' => $full_waybill,
         );
     }
@@ -3317,52 +3312,51 @@ function wcfh_ajax_cancel_apc_consignment() {
     $attempt_diagnostics = array();
 
     foreach ( $candidate_requests as $req ) {
-        // APC cancels with DELETE; PUT is kept as a fallback and every attempt is verified with a GET.
-        foreach ( array( 'DELETE', 'PUT' ) as $method ) {
-            $request_args = array(
-                'method'  => $method,
-                'headers' => $headers,
-                'timeout' => 30,
-            );
-            if ( $method === 'PUT' ) {
-                $request_args['body'] = $put_body;
-            }
-            $response = wp_remote_request( $req['url'], $request_args );
+        $response = wp_remote_request( $req['url'], array(
+            'method'  => 'PUT',
+            'headers' => $headers,
+            'timeout' => 30,
+            'body'    => $put_body,
+        ) );
 
-            $put_http_code = is_wp_error( $response ) ? 0 : wp_remote_retrieve_response_code( $response );
-            $put_body_text = is_wp_error( $response ) ? '' : wp_remote_retrieve_body( $response );
-            $put_data      = json_decode( $put_body_text, true );
-            $put_details   = $get_response_details( $put_data );
-            $put_error     = is_wp_error( $response ) ? $response->get_error_message() : '';
+        $put_http_code = is_wp_error( $response ) ? 0 : wp_remote_retrieve_response_code( $response );
+        $put_body_text = is_wp_error( $response ) ? '' : wp_remote_retrieve_body( $response );
+        $put_data      = json_decode( $put_body_text, true );
+        $put_details   = $get_response_details( $put_data );
+        $put_error     = is_wp_error( $response ) ? $response->get_error_message() : '';
 
-            $verification = wp_remote_get( $req['url'], array(
-                'headers' => $headers,
-                'timeout' => 20,
-            ) );
-            if ( is_wp_error( $verification ) ) {
-                $attempt_diagnostics[] = $format_response_details( $method . ' ' . $req['target_id'], $put_http_code, $put_details, $put_body_text, $put_error )
-                    . '; GET ' . $req['target_id'] . ' failed: ' . $verification->get_error_message();
-                continue;
-            }
-
-            $verify_http_code = wp_remote_retrieve_response_code( $verification );
-            $verify_body      = wp_remote_retrieve_body( $verification );
-            $verify_data      = json_decode( $verify_body, true );
-            $verify_details   = $get_response_details( $verify_data );
-            if ( $verify_http_code === 404 || $verify_details['code'] === '107' || $verify_details['has_cancelled_status'] ) {
-                $cancelled = true;
-                break 2;
-            }
-
-            $attempt_diagnostics[] = $format_response_details( $method . ' ' . $req['target_id'], $put_http_code, $put_details, $put_body_text, $put_error )
-                . '; ' . $format_response_details( 'GET ' . $req['target_id'], $verify_http_code, $verify_details, $verify_body );
+        if ( in_array( $put_details['code'], array( '121', '122' ), true ) ) {
+            $cancelled = true;
+            break;
         }
+
+        $verification = wp_remote_get( $req['url'], array(
+            'headers' => $headers,
+            'timeout' => 20,
+        ) );
+        if ( is_wp_error( $verification ) ) {
+            $attempt_diagnostics[] = $format_response_details( 'PUT ' . $req['target_id'], $put_http_code, $put_details, $put_body_text, $put_error )
+                . '; GET ' . $req['target_id'] . ' failed: ' . $verification->get_error_message();
+            continue;
+        }
+
+        $verify_http_code = wp_remote_retrieve_response_code( $verification );
+        $verify_body      = wp_remote_retrieve_body( $verification );
+        $verify_data      = json_decode( $verify_body, true );
+        $verify_details   = $get_response_details( $verify_data );
+        if ( $verify_http_code === 404 || $verify_details['code'] === '107' || $verify_details['has_cancelled_status'] ) {
+            $cancelled = true;
+            break;
+        }
+
+        $attempt_diagnostics[] = $format_response_details( 'PUT ' . $req['target_id'], $put_http_code, $put_details, $put_body_text, $put_error )
+            . '; ' . $format_response_details( 'GET ' . $req['target_id'], $verify_http_code, $verify_details, $verify_body );
     }
 
     if ( ! $cancelled ) {
         wp_send_json_error( array(
             'message' => sprintf(
-                'Order #%s could not be cancelled at APC. %s The WooCommerce consignment data was not changed. Note: Once an order is manifested in Hypaship, it can no longer be cancelled via API.',
+                'Order #%s could not be cancelled at APC. %s The WooCommerce consignment data was not changed. APC only refuses cancellation once an order has been manifested; check the Manifests page in Hypaship if unsure.',
                 $order->get_order_number(),
                 implode( ' | ', $attempt_diagnostics )
             ),
