@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.30.3
+ * Version: 2.31.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.30.3';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.31.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1214,6 +1214,7 @@ function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
     $metadata_failures = array();
     foreach ( $label_data['orders'] as $order ) {
         $order->update_meta_data( '_apc_labels_emailed_to', $location['key'] );
+        wcfh_advance_fulfillment_status( $order, 'despatch' );
         $order->add_order_note( sprintf( 'Merged APC label PDF emailed to %s (%s)%s.', $location['name'], implode( ', ', $recipients ), ! empty( $cc_emails ) ? ', cc ' . implode( ', ', $cc_emails ) : '' ) );
         if ( ! $order->save() ) {
             $metadata_failures[] = '#' . $order->get_order_number();
@@ -2612,12 +2613,8 @@ function wcfh_render_dashboard_page() {
                                            style="width: 100%;"
                                            title="Total shipment weight in kg (defaults to 8kg per item)" />
                                 </td>
-                                <td>
-                                    <select class="wcfh-fulfillment-select" data-order-id="<?php echo esc_attr( $order_id ); ?>" aria-label="Fulfillment status" style="width:100%;">
-                                        <?php foreach ( wcfh_get_fulfillment_statuses() as $fs_key => $fs_label ) : ?>
-                                            <option value="<?php echo esc_attr( $fs_key ); ?>" <?php selected( $fulfillment_status, $fs_key ); ?>><?php echo esc_html( $fs_label ); ?></option>
-                                        <?php endforeach; ?>
-                                    </select>
+                                <td class="wcfh-fulfillment-flag-cell">
+                                    <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
                                 </td>
                                 <td class="wcfh-status-cell">
                                     <?php if ( $sent_po ) : ?>
@@ -2917,29 +2914,6 @@ function wcfh_render_dashboard_page() {
         }
 
         const mainForm = document.getElementById('wcfh-main-form');
-        document.addEventListener('change', function(e) {
-            const sel = e.target.closest('.wcfh-fulfillment-select');
-            if (!sel) return;
-            const row = sel.closest('tr');
-            const previous = row ? row.getAttribute('data-fulfillment-status') : '';
-            sel.disabled = true;
-            const body = new URLSearchParams();
-            body.append('action', 'wcfh_save_fulfillment_status');
-            body.append('nonce', <?php echo wp_json_encode( wp_create_nonce( 'wcfh_fulfillment_status' ) ); ?>);
-            body.append('order_id', sel.getAttribute('data-order-id'));
-            body.append('status', sel.value);
-            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }, body: body.toString() })
-                .then(function(r) { return r.json(); })
-                .then(function(res) {
-                    if (!res || !res.success) throw new Error(res && res.data && res.data.message ? res.data.message : 'Could not save the fulfillment status.');
-                    if (row) row.setAttribute('data-fulfillment-status', res.data.status);
-                })
-                .catch(function(err) {
-                    sel.value = previous || sel.value;
-                    showAjaxNotice('error', err.message, 'Fulfillment Status: ');
-                })
-                .finally(function() { sel.disabled = false; });
-        });
         (function() {
             const modal = document.createElement('div');
             modal.className = 'wcfh-note-modal';
@@ -3146,8 +3120,8 @@ function wcfh_render_dashboard_page() {
 
                     if (row) {
                         row.setAttribute('data-fulfillment-status', data.fulfillment_status || 'unprocessed');
-                        const fulfillmentSel = row.querySelector('.wcfh-fulfillment-select');
-                        if (fulfillmentSel && data.fulfillment_status) fulfillmentSel.value = data.fulfillment_status;
+                        const flagCell = row.querySelector('.wcfh-fulfillment-flag-cell');
+                        if (flagCell && data.fulfillment_flag) flagCell.innerHTML = data.fulfillment_flag;
                         if (data.wc_status) {
                             row.setAttribute('data-wc-status', data.wc_status);
                             const wcLabel = row.querySelector('.wcfh-wc-status-label');
@@ -3896,6 +3870,7 @@ function wcfh_ajax_cancel_apc_consignment() {
         'cancelled_ref'      => $cancelled_ref,
         'wc_status'          => strtolower( (string) $order->get_status() ),
         'fulfillment_status' => wcfh_get_order_fulfillment_status( $order ),
+        'fulfillment_flag'   => wcfh_get_fulfillment_flag_html( wcfh_get_order_fulfillment_status( $order ) ),
         'has_po'             => $sent_po !== '',
         'po_display'         => $po_display,
         'message'            => sprintf(
@@ -3942,27 +3917,26 @@ function wcfh_advance_fulfillment_status( $order, $new_status ) {
     }
 }
 
-add_action( 'wp_ajax_wcfh_save_fulfillment_status', 'wcfh_ajax_save_fulfillment_status' );
-function wcfh_ajax_save_fulfillment_status() {
-    if ( ! current_user_can( 'manage_woocommerce' ) ) {
-        wp_send_json_error( array( 'message' => 'Unauthorized.' ), 403 );
-    }
-    if ( ! check_ajax_referer( 'wcfh_fulfillment_status', 'nonce', false ) ) {
-        wp_send_json_error( array( 'message' => 'Security check failed. Reload the page and try again.' ), 403 );
-    }
+function wcfh_get_fulfillment_flag_html( $status ) {
+    $colors   = array(
+        'unprocessed' => array( '#e2e4e7', '#3c434a' ),
+        'placed'      => array( '#dbeafe', '#1d4ed8' ),
+        'confirmed'   => array( '#cffafe', '#0e7490' ),
+        'backorder'   => array( '#fee2e2', '#b91c1c' ),
+        'shipped'     => array( '#fef3c7', '#b45309' ),
+        'arrived'     => array( '#ede9fe', '#6d28d9' ),
+        'despatch'    => array( '#d1fae5', '#047857' ),
+        'collected'   => array( '#047857', '#ffffff' ),
+    );
     $statuses = wcfh_get_fulfillment_statuses();
-    $status   = isset( $_POST['status'] ) ? sanitize_key( wp_unslash( $_POST['status'] ) ) : '';
-    $order    = wc_get_order( isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0 );
-    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || ! isset( $statuses[ $status ] ) ) {
-        wp_send_json_error( array( 'message' => 'Invalid order or fulfillment status.' ), 400 );
-    }
-    $previous = wcfh_get_order_fulfillment_status( $order );
-    if ( $previous !== $status ) {
-        $order->update_meta_data( '_wcfh_fulfillment_status', $status );
-        $order->add_order_note( sprintf( 'Fulfillment status changed from "%s" to "%s".', $statuses[ $previous ], $statuses[ $status ] ) );
-        $order->save();
-    }
-    wp_send_json_success( array( 'status' => $status, 'label' => $statuses[ $status ] ) );
+    $status   = isset( $statuses[ $status ] ) ? $status : 'unprocessed';
+
+    return sprintf(
+        '<span class="wcfh-fulfillment-flag" style="display:inline-block;background:%s;color:%s;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🏳 %s</span>',
+        esc_attr( $colors[ $status ][0] ),
+        esc_attr( $colors[ $status ][1] ),
+        esc_html( $statuses[ $status ] )
+    );
 }
 
 add_action( 'wp_ajax_wcfh_save_auto_complete_pref', 'wcfh_ajax_save_auto_complete_pref' );
