@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.28.1
+ * Version: 2.30.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.28.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.30.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1776,6 +1776,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
     $kept_open_orders  = array();
     foreach ( $orders as $order ) {
         $order->update_meta_data( '_wcfh_dn_sent_to', $location['key'] );
+        wcfh_advance_fulfillment_status( $order, 'despatch' );
         $saved_note = (string) $order->get_meta( '_wcfh_dn_customer_note' );
         $order->add_order_note( sprintf( 'Delivery note / picking slip PDF emailed to %s (%s)%s.%s', $location['name'], implode( ', ', $recipients ), ! empty( $cc_emails ) ? ', cc ' . implode( ', ', $cc_emails ) : '', $saved_note !== '' ? ' Note to customer on delivery note: ' . $saved_note : '' ) );
         if ( ! $order->save() ) {
@@ -1871,6 +1872,244 @@ function wcfh_maybe_download_delivery_notes() {
     exit;
 }
 
+// APC collection manifest: a list of the selected orders that have an active APC consignment.
+function wcfh_get_manifest_data( $order_ids ) {
+    $rows   = array();
+    $orders = array();
+    foreach ( array_unique( array_map( 'absint', (array) $order_ids ) ) as $order_id ) {
+        $order = wc_get_order( $order_id );
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            continue;
+        }
+        $waybill = trim( (string) ( $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ) ) );
+        if ( $waybill === '' ) {
+            continue;
+        }
+        $boxes = absint( $order->get_meta( '_apc_parcel_count' ) );
+        if ( $boxes < 1 ) {
+            foreach ( $order->get_items() as $item ) {
+                $boxes += max( 1, (int) $item->get_quantity() );
+            }
+            $boxes = max( 1, $boxes );
+        }
+        $rows[]   = array(
+            'order_number'  => (string) $order->get_order_number(),
+            'customer_name' => (string) ( $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name() ),
+            'postcode'      => (string) ( $order->get_shipping_postcode() ?: $order->get_billing_postcode() ),
+            'boxes'         => $boxes,
+            'waybill'       => $waybill,
+        );
+        $orders[] = $order;
+    }
+    if ( empty( $rows ) ) {
+        return new WP_Error( 'wcfh_manifest_empty', 'None of the selected orders have an active APC consignment. Create APC labels first.' );
+    }
+
+    return array( 'rows' => $rows, 'orders' => $orders );
+}
+
+function wcfh_get_order_manifest_ref( $order ) {
+    $ref = (string) $order->get_meta( '_wcfh_manifest_ref' );
+    return $ref;
+}
+
+function wcfh_build_manifest_pdf( $rows, $location_name, $ref ) {
+    $pages   = array();
+    $content = '';
+    $y       = 0;
+    $encode  = function( $value ) {
+        $value = (string) $value;
+        if ( function_exists( 'iconv' ) ) {
+            $converted = iconv( 'UTF-8', 'Windows-1252//TRANSLIT//IGNORE', $value );
+            if ( $converted !== false ) {
+                $value = $converted;
+            }
+        }
+        return preg_replace( '/[^\x20-\x7E\x80-\xFF]/', '', $value );
+    };
+    $text = function( $value, $x, $baseline, $size = 10, $bold = false, $align = 'l' ) use ( &$content, $encode ) {
+        $value = $encode( $value );
+        if ( $align === 'r' ) {
+            $x -= wcfh_pdf_text_width( $value, $size, $bold );
+        }
+        $escaped = str_replace( array( '\\', '(', ')' ), array( '\\\\', '\\(', '\\)' ), $value );
+        $content .= sprintf( "BT /%s %.1f Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET\n", $bold ? 'F2' : 'F1', $size, $x, $baseline, $escaped );
+    };
+    $line = function( $y_pos ) use ( &$content ) {
+        $content .= sprintf( "q 0.7 0.7 0.7 RG 0.6 w 40 %.2f m 555 %.2f l S Q\n", $y_pos, $y_pos );
+    };
+    $new_page = function() use ( &$content, &$pages, &$y, $text, $line, $location_name, $ref ) {
+        if ( $content !== '' ) {
+            $pages[] = $content;
+        }
+        $content = '';
+        $text( 'APC COLLECTION MANIFEST', 40, 790, 18, true );
+        $text( 'Henley Fan', 555, 790, 12, true, 'r' );
+        $text( 'Manifest ref: ' . $ref, 40, 768, 10 );
+        $text( 'Date: ' . wp_date( 'd/m/Y H:i' ), 40, 754, 10 );
+        $text( 'Collection / despatch location: ' . $location_name, 40, 740, 10 );
+        $y = 715;
+        $text( 'Order #', 40, $y, 10, true );
+        $text( 'Customer', 100, $y, 10, true );
+        $text( 'Postcode', 300, $y, 10, true );
+        $text( 'Boxes', 410, $y, 10, true );
+        $text( 'APC Waybill', 450, $y, 10, true );
+        $line( $y - 5 );
+        $y -= 22;
+    };
+
+    $new_page();
+    $total_boxes = 0;
+    foreach ( $rows as $row ) {
+        if ( $y < 110 ) {
+            $new_page();
+        }
+        $total_boxes += $row['boxes'];
+        $text( '#' . $row['order_number'], 40, $y );
+        $text( mb_substr( $row['customer_name'], 0, 34 ), 100, $y );
+        $text( $row['postcode'], 300, $y );
+        $text( (string) $row['boxes'], 410, $y );
+        $text( $row['waybill'], 450, $y );
+        $line( $y - 6 );
+        $y -= 20;
+    }
+    $y -= 8;
+    $text( sprintf( 'Total: %d consignment(s), %d box(es)', count( $rows ), $total_boxes ), 40, $y, 11, true );
+    $text( 'Collected by: ______________________    Date/Time: ______________', 40, $y - 40, 10 );
+    $pages[] = $content;
+
+    $count   = count( $pages );
+    $objects = array();
+    $kids    = array();
+    $f1      = 3 + 2 * $count;
+    foreach ( $pages as $i => $page ) {
+        $page_id = 3 + 2 * $i;
+        $kids[]  = $page_id . ' 0 R';
+        $objects[ $page_id ]     = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ' . $f1 . ' 0 R /F2 ' . ( $f1 + 1 ) . ' 0 R >> >> /Contents ' . ( $page_id + 1 ) . ' 0 R >>';
+        $objects[ $page_id + 1 ] = '<< /Length ' . strlen( $page ) . " >>\nstream\n" . $page . 'endstream';
+    }
+    $objects[1]      = '<< /Type /Catalog /Pages 2 0 R >>';
+    $objects[2]      = '<< /Type /Pages /Kids [ ' . implode( ' ', $kids ) . ' ] /Count ' . $count . ' >>';
+    $objects[ $f1 ]     = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+    $objects[ $f1 + 1 ] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+    ksort( $objects );
+
+    $pdf     = "%PDF-1.4\n";
+    $offsets = array();
+    foreach ( $objects as $id => $object ) {
+        $offsets[ $id ] = strlen( $pdf );
+        $pdf .= $id . " 0 obj\n" . $object . "\nendobj\n";
+    }
+    $xref  = strlen( $pdf );
+    $total = max( array_keys( $objects ) ) + 1;
+    $pdf  .= "xref\n0 " . $total . "\n0000000000 65535 f \n";
+    for ( $id = 1; $id < $total; $id++ ) {
+        $pdf .= sprintf( "%010d 00000 n \n", $offsets[ $id ] ?? 0 );
+    }
+    $pdf .= "trailer\n<< /Size " . $total . " /Root 1 0 R >>\nstartxref\n" . $xref . "\n%%EOF";
+
+    return $pdf;
+}
+
+// $mode: 'create' stamps a manifest ref, 'email' also emails the PDF to despatch, 'preview' only returns the PDF.
+function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
+    $location = wcfh_get_apc_location_config( $location_key );
+    $data     = wcfh_get_manifest_data( $order_ids );
+    if ( is_wp_error( $data ) ) {
+        return $data;
+    }
+
+    $ref = '';
+    foreach ( $data['orders'] as $order ) {
+        if ( wcfh_get_order_manifest_ref( $order ) !== '' ) {
+            $ref = wcfh_get_order_manifest_ref( $order );
+            break;
+        }
+    }
+    if ( $ref === '' ) {
+        $ref = 'M-' . current_time( 'Ymd-Hi' );
+    }
+    $pdf = wcfh_build_manifest_pdf( $data['rows'], $location['name'], $ref );
+    if ( $mode === 'preview' ) {
+        return array( 'pdf' => $pdf, 'ref' => $ref );
+    }
+
+    $emailed = '';
+    if ( $mode === 'email' ) {
+        $recipients = wcfh_get_apc_despatch_recipients( $location );
+        if ( is_wp_error( $recipients ) ) {
+            return $recipients;
+        }
+        $temp_dir = trailingslashit( get_temp_dir() ) . 'wcfh-manifest-' . wp_generate_uuid4();
+        if ( ! mkdir( $temp_dir, 0700 ) ) {
+            return new WP_Error( 'wcfh_temp_dir_failed', 'Could not create a temporary directory for the manifest.' );
+        }
+        $temp_path = trailingslashit( $temp_dir ) . 'APC-Manifest-' . sanitize_file_name( $ref ) . '.pdf';
+        file_put_contents( $temp_path, $pdf, LOCK_EX );
+        $headers = array( 'Content-Type: text/html; charset=UTF-8' );
+        $cc      = wcfh_get_despatch_cc_emails( $recipients );
+        foreach ( $cc as $cc_email ) {
+            $headers[] = 'Cc: ' . $cc_email;
+        }
+        $body = wcfh_build_despatch_email_html( 'the APC collection manifest', sprintf( '<p>Manifest %s: %d consignment(s).</p>', esc_html( $ref ), count( $data['rows'] ) ) );
+        $sent = wp_mail( $recipients, sprintf( 'APC manifest %s for %s', $ref, $location['name'] ), $body, $headers, array( $temp_path ) );
+        if ( file_exists( $temp_path ) ) {
+            unlink( $temp_path );
+        }
+        rmdir( $temp_dir );
+        if ( ! $sent ) {
+            return new WP_Error( 'wcfh_manifest_email_failed', sprintf( 'WordPress could not email the manifest to %s. Check the WordPress mail configuration.', implode( ', ', $recipients ) ) );
+        }
+        $emailed = implode( ', ', $recipients );
+    }
+
+    foreach ( $data['orders'] as $order ) {
+        $order->update_meta_data( '_wcfh_manifest_ref', $ref );
+        if ( $mode === 'email' ) {
+            $order->update_meta_data( '_wcfh_manifest_emailed_to', $location['key'] );
+            $order->add_order_note( sprintf( 'APC manifest %s emailed to %s (%s).', $ref, $location['name'], $emailed ) );
+        } else {
+            $order->add_order_note( sprintf( 'Added to APC manifest %s.', $ref ) );
+        }
+        $order->save();
+    }
+
+    return $mode === 'email'
+        ? sprintf( 'Success! APC manifest %s (%d consignment(s)) emailed to %s (%s).', $ref, count( $data['rows'] ), $location['name'], $emailed )
+        : sprintf( 'APC manifest %s created for %d consignment(s). Use Email Manifest or Preview Manifest to send or print it.', $ref, count( $data['rows'] ) );
+}
+
+add_action( 'admin_init', 'wcfh_maybe_preview_manifest', 5 );
+function wcfh_maybe_preview_manifest() {
+    if ( ! isset( $_POST['wcfh_action'] ) || $_POST['wcfh_action'] !== 'preview_manifest' ) {
+        return;
+    }
+    if ( ! isset( $_GET['page'] ) || sanitize_key( wp_unslash( $_GET['page'] ) ) !== 'wc-casafan-apc-hub' ) {
+        return;
+    }
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! class_exists( 'WooCommerce' ) ) {
+        wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
+    }
+    check_admin_referer( 'wcfh_bulk_action_nonce' );
+
+    $order_ids = isset( $_POST['order_ids'] ) ? array_map( 'absint', (array) $_POST['order_ids'] ) : array();
+    if ( empty( $order_ids ) ) {
+        wp_die( 'Please select at least one order using the checkboxes on the left.', '', array( 'back_link' => true ) );
+    }
+    $result = wcfh_process_manifest( $order_ids, isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1', 'preview' );
+    if ( is_wp_error( $result ) ) {
+        wp_die( esc_html( $result->get_error_message() ), '', array( 'back_link' => true ) );
+    }
+    while ( ob_get_level() > 0 ) {
+        ob_end_clean();
+    }
+    header( 'Content-Type: application/pdf' );
+    header( 'Content-Disposition: inline; filename="APC-Manifest.pdf"' );
+    header( 'Content-Length: ' . strlen( $result['pdf'] ) );
+    echo $result['pdf'];
+    exit;
+}
+
 // 5. Render Main Fulfillment Hub Dashboard
 function wcfh_render_dashboard_page() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
@@ -1912,6 +2151,14 @@ function wcfh_render_dashboard_page() {
                 $delivery_notes,
                 $location_key
             );
+        } elseif ( in_array( $action, array( 'create_manifest', 'email_manifest' ), true ) ) {
+            $result = wcfh_process_manifest( $order_ids, isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1', $action === 'email_manifest' ? 'email' : 'create' );
+            if ( is_wp_error( $result ) ) {
+                $notice_message = $result->get_error_message();
+                $notice_type    = 'error';
+            } else {
+                $notice_message = $result;
+            }
         } elseif ( $action === 'email_apc_labels' ) {
             $notice_message = 'Please enable JavaScript to merge and email APC labels.';
             $notice_type    = 'error';
@@ -2110,6 +2357,15 @@ function wcfh_render_dashboard_page() {
                         <button type="submit" id="wcfh-preview-apc-labels-btn" name="wcfh_action" value="preview_apc_labels" class="button">
                             🖨️ Preview/Print Labels
                         </button>
+                        <button type="submit" name="wcfh_action" value="create_manifest" class="button">
+                            📑 Create Manifest
+                        </button>
+                        <button type="submit" name="wcfh_action" value="email_manifest" class="button">
+                            ✉ Email Manifest
+                        </button>
+                        <button type="submit" name="wcfh_action" value="preview_manifest" class="button" formtarget="_blank">
+                            🖨️ Preview Manifest
+                        </button>
                     </div>
                 </div>
 
@@ -2170,9 +2426,9 @@ function wcfh_render_dashboard_page() {
                     <label for="wcfh-filter-fulfillment" style="font-weight: 600; margin-right: 4px;">Fulfillment:</label>
                     <select id="wcfh-filter-fulfillment">
                         <option value="all">All Fulfillment States</option>
-                        <option value="pending">Pending (No PO / No Label)</option>
-                        <option value="po_sent">PO Sent (Awaiting APC Label)</option>
-                        <option value="label_created">APC Label Created / Dispatched</option>
+                        <?php foreach ( wcfh_get_fulfillment_statuses() as $fs_key => $fs_label ) : ?>
+                            <option value="<?php echo esc_attr( $fs_key ); ?>"><?php echo esc_html( $fs_label ); ?></option>
+                        <?php endforeach; ?>
                     </select>
                 </div>
 
@@ -2210,13 +2466,14 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 95px;">Xero Inv #</th>
                         <th style="width: 60px;">Boxes</th>
                         <th style="width: 75px;">Total kg</th>
+                        <th style="width: 150px;">Fulfillment Status</th>
                         <th style="width: 185px;">Status / Label</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php if ( empty( $orders ) ) : ?>
                         <tr>
-                            <td colspan="11"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
+                            <td colspan="12"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
                         </tr>
                     <?php else : ?>
                         <?php foreach ( $orders as $order ) :
@@ -2282,13 +2539,7 @@ function wcfh_render_dashboard_page() {
                                 $postcode      = $order->get_shipping_postcode() ?: $order->get_billing_postcode();
                                 $wc_status     = strtolower( (string) $order->get_status() );
 
-                                if ( $apc_consignment || $apc_order_id || $wc_status === 'completed' ) {
-                                    $fulfillment_status = 'label_created';
-                                } elseif ( ! empty( $sent_po ) ) {
-                                    $fulfillment_status = 'po_sent';
-                                } else {
-                                    $fulfillment_status = 'pending';
-                                }
+                                $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
                         ?>
                             <tr class="wcfh-order-row"
                                 data-order-number="<?php echo esc_attr( strtolower( (string) $order->get_order_number() ) ); ?>"
@@ -2359,6 +2610,13 @@ function wcfh_render_dashboard_page() {
                                            style="width: 100%;"
                                            title="Total shipment weight in kg (defaults to 8kg per item)" />
                                 </td>
+                                <td>
+                                    <select class="wcfh-fulfillment-select" data-order-id="<?php echo esc_attr( $order_id ); ?>" aria-label="Fulfillment status" style="width:100%;">
+                                        <?php foreach ( wcfh_get_fulfillment_statuses() as $fs_key => $fs_label ) : ?>
+                                            <option value="<?php echo esc_attr( $fs_key ); ?>" <?php selected( $fulfillment_status, $fs_key ); ?>><?php echo esc_html( $fs_label ); ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </td>
                                 <td class="wcfh-status-cell">
                                     <?php if ( $sent_po ) : ?>
                                         <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
@@ -2419,7 +2677,7 @@ function wcfh_render_dashboard_page() {
                             }
                         endforeach; ?>
                         <tr id="wcfh-no-matching-rows" style="display: none;">
-                            <td colspan="11">No orders match the current search or status filters.</td>
+                            <td colspan="12">No orders match the current search or status filters.</td>
                         </tr>
                     <?php endif; ?>
                 </tbody>
@@ -2657,6 +2915,29 @@ function wcfh_render_dashboard_page() {
         }
 
         const mainForm = document.getElementById('wcfh-main-form');
+        document.addEventListener('change', function(e) {
+            const sel = e.target.closest('.wcfh-fulfillment-select');
+            if (!sel) return;
+            const row = sel.closest('tr');
+            const previous = row ? row.getAttribute('data-fulfillment-status') : '';
+            sel.disabled = true;
+            const body = new URLSearchParams();
+            body.append('action', 'wcfh_save_fulfillment_status');
+            body.append('nonce', <?php echo wp_json_encode( wp_create_nonce( 'wcfh_fulfillment_status' ) ); ?>);
+            body.append('order_id', sel.getAttribute('data-order-id'));
+            body.append('status', sel.value);
+            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }, body: body.toString() })
+                .then(function(r) { return r.json(); })
+                .then(function(res) {
+                    if (!res || !res.success) throw new Error(res && res.data && res.data.message ? res.data.message : 'Could not save the fulfillment status.');
+                    if (row) row.setAttribute('data-fulfillment-status', res.data.status);
+                })
+                .catch(function(err) {
+                    sel.value = previous || sel.value;
+                    showAjaxNotice('error', err.message, 'Fulfillment Status: ');
+                })
+                .finally(function() { sel.disabled = false; });
+        });
         (function() {
             const modal = document.createElement('div');
             modal.className = 'wcfh-note-modal';
@@ -2857,7 +3138,9 @@ function wcfh_render_dashboard_page() {
                     showAjaxNotice('success', data.message || 'APC consignment cancelled.');
 
                     if (row) {
-                        row.setAttribute('data-fulfillment-status', data.fulfillment_status || 'pending');
+                        row.setAttribute('data-fulfillment-status', data.fulfillment_status || 'unprocessed');
+                        const fulfillmentSel = row.querySelector('.wcfh-fulfillment-select');
+                        if (fulfillmentSel && data.fulfillment_status) fulfillmentSel.value = data.fulfillment_status;
                         if (data.wc_status) {
                             row.setAttribute('data-wc-status', data.wc_status);
                             const wcLabel = row.querySelector('.wcfh-wc-status-label');
@@ -2998,6 +3281,7 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices ) {
         $body .= "\n------------------------------------------------------------\n\n";
 
         $order->update_meta_data( '_casafan_po_number', $po_reference );
+        wcfh_advance_fulfillment_status( $order, 'placed' );
         $order->add_order_note( sprintf( '%s emailed to %s (Xero Inv: %s).', $po_reference, $to, $xero_inv ?: 'N/A' ) );
         $order->save();
     }
@@ -3591,6 +3875,9 @@ function wcfh_ajax_cancel_apc_consignment() {
         $order->add_order_note( sprintf( 'APC Hypaship consignment %s cancelled via Fulfillment Hub.', $cancelled_ref ) );
     }
 
+    if ( $order->get_meta( '_wcfh_fulfillment_status' ) === 'despatch' ) {
+        $order->delete_meta_data( '_wcfh_fulfillment_status' );
+    }
     $order->save();
 
     $sent_po    = (string) $order->get_meta( '_casafan_po_number' );
@@ -3601,7 +3888,7 @@ function wcfh_ajax_cancel_apc_consignment() {
         'order_number'       => $order->get_order_number(),
         'cancelled_ref'      => $cancelled_ref,
         'wc_status'          => strtolower( (string) $order->get_status() ),
-        'fulfillment_status' => $sent_po !== '' ? 'po_sent' : 'pending',
+        'fulfillment_status' => wcfh_get_order_fulfillment_status( $order ),
         'has_po'             => $sent_po !== '',
         'po_display'         => $po_display,
         'message'            => sprintf(
@@ -3614,6 +3901,63 @@ function wcfh_ajax_cancel_apc_consignment() {
 }
 
 // 9. AJAX Handler: Save the Auto-complete Orders Preference
+// Fulfillment workflow statuses (separate from the WooCommerce order status).
+function wcfh_get_fulfillment_statuses() {
+    return array(
+        'unprocessed' => 'Unprocessed',
+        'placed'      => 'Order placed with Casa',
+        'confirmed'   => 'Order confirmed from Casa',
+        'backorder'   => 'Back order at Casa',
+        'shipped'     => 'Order shipped from Casa',
+        'arrived'     => 'Order arrived at Office',
+        'despatch'    => 'Despatch',
+        'collected'   => 'Collected',
+    );
+}
+
+function wcfh_get_order_fulfillment_status( $order ) {
+    $stored = (string) $order->get_meta( '_wcfh_fulfillment_status' );
+    if ( isset( wcfh_get_fulfillment_statuses()[ $stored ] ) ) {
+        return $stored;
+    }
+    if ( $order->get_meta( '_apc_consignment_number' ) || $order->get_meta( '_apc_order_id' ) || $order->get_meta( '_wcfh_dn_sent_to' ) || strtolower( (string) $order->get_status() ) === 'completed' ) {
+        return 'despatch';
+    }
+    return $order->get_meta( '_casafan_po_number' ) !== '' ? 'placed' : 'unprocessed';
+}
+
+// Moves the stored status forward automatically only when it is still at an earlier stage.
+function wcfh_advance_fulfillment_status( $order, $new_status ) {
+    $order_of = array_keys( wcfh_get_fulfillment_statuses() );
+    $current  = wcfh_get_order_fulfillment_status( $order );
+    if ( array_search( $new_status, $order_of, true ) > array_search( $current, $order_of, true ) ) {
+        $order->update_meta_data( '_wcfh_fulfillment_status', $new_status );
+    }
+}
+
+add_action( 'wp_ajax_wcfh_save_fulfillment_status', 'wcfh_ajax_save_fulfillment_status' );
+function wcfh_ajax_save_fulfillment_status() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_send_json_error( array( 'message' => 'Unauthorized.' ), 403 );
+    }
+    if ( ! check_ajax_referer( 'wcfh_fulfillment_status', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Security check failed. Reload the page and try again.' ), 403 );
+    }
+    $statuses = wcfh_get_fulfillment_statuses();
+    $status   = isset( $_POST['status'] ) ? sanitize_key( wp_unslash( $_POST['status'] ) ) : '';
+    $order    = wc_get_order( isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0 );
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || ! isset( $statuses[ $status ] ) ) {
+        wp_send_json_error( array( 'message' => 'Invalid order or fulfillment status.' ), 400 );
+    }
+    $previous = wcfh_get_order_fulfillment_status( $order );
+    if ( $previous !== $status ) {
+        $order->update_meta_data( '_wcfh_fulfillment_status', $status );
+        $order->add_order_note( sprintf( 'Fulfillment status changed from "%s" to "%s".', $statuses[ $previous ], $statuses[ $status ] ) );
+        $order->save();
+    }
+    wp_send_json_success( array( 'status' => $status, 'label' => $statuses[ $status ] ) );
+}
+
 add_action( 'wp_ajax_wcfh_save_auto_complete_pref', 'wcfh_ajax_save_auto_complete_pref' );
 function wcfh_ajax_save_auto_complete_pref() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
