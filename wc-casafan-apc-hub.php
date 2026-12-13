@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.27.0
+ * Version: 2.27.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1069,7 +1069,7 @@ function wcfh_build_despatch_email_html( $what, $details_html = '' ) {
     }
     $html .= $details_html;
     $html .= '<p>If you have any queries please contact me.</p>';
-    $html .= '<p>Best regards,' . ( $admin !== '' ? '<br><strong>' . esc_html( $admin ) . '</strong>' : '' ) . '</p></div>';
+    $html .= '<p>Best regards,' . ( $admin !== '' ? '<br><strong>' . esc_html( $admin ) . '</strong>' : '' ) . '<br>Tel: 01256 636 509</p></div>';
 
     return $html;
 }
