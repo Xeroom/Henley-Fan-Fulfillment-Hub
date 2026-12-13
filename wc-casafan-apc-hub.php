@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.25.5
+ * Version: 2.25.6
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.5';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.25.6';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3237,40 +3237,46 @@ function wcfh_ajax_cancel_apc_consignment() {
     $attempt_diagnostics = array();
 
     foreach ( $candidate_requests as $req ) {
-        $response = wp_remote_request( $req['url'], array(
-            'method'  => 'PUT',
-            'headers' => $headers,
-            'timeout' => 30,
-            'body'    => $put_body,
-        ) );
+        // APC cancels with DELETE; PUT is kept as a fallback and every attempt is verified with a GET.
+        foreach ( array( 'DELETE', 'PUT' ) as $method ) {
+            $request_args = array(
+                'method'  => $method,
+                'headers' => $headers,
+                'timeout' => 30,
+            );
+            if ( $method === 'PUT' ) {
+                $request_args['body'] = $put_body;
+            }
+            $response = wp_remote_request( $req['url'], $request_args );
 
-        $put_http_code = is_wp_error( $response ) ? 0 : wp_remote_retrieve_response_code( $response );
-        $put_body_text = is_wp_error( $response ) ? '' : wp_remote_retrieve_body( $response );
-        $put_data      = json_decode( $put_body_text, true );
-        $put_details   = $get_response_details( $put_data );
-        $put_error     = is_wp_error( $response ) ? $response->get_error_message() : '';
+            $put_http_code = is_wp_error( $response ) ? 0 : wp_remote_retrieve_response_code( $response );
+            $put_body_text = is_wp_error( $response ) ? '' : wp_remote_retrieve_body( $response );
+            $put_data      = json_decode( $put_body_text, true );
+            $put_details   = $get_response_details( $put_data );
+            $put_error     = is_wp_error( $response ) ? $response->get_error_message() : '';
 
-        $verification = wp_remote_get( $req['url'], array(
-            'headers' => $headers,
-            'timeout' => 20,
-        ) );
-        if ( is_wp_error( $verification ) ) {
-            $attempt_diagnostics[] = $format_response_details( 'PUT ' . $req['target_id'], $put_http_code, $put_details, $put_body_text, $put_error )
-                . '; GET ' . $req['target_id'] . ' failed: ' . $verification->get_error_message();
-            continue;
+            $verification = wp_remote_get( $req['url'], array(
+                'headers' => $headers,
+                'timeout' => 20,
+            ) );
+            if ( is_wp_error( $verification ) ) {
+                $attempt_diagnostics[] = $format_response_details( $method . ' ' . $req['target_id'], $put_http_code, $put_details, $put_body_text, $put_error )
+                    . '; GET ' . $req['target_id'] . ' failed: ' . $verification->get_error_message();
+                continue;
+            }
+
+            $verify_http_code = wp_remote_retrieve_response_code( $verification );
+            $verify_body      = wp_remote_retrieve_body( $verification );
+            $verify_data      = json_decode( $verify_body, true );
+            $verify_details   = $get_response_details( $verify_data );
+            if ( $verify_http_code === 404 || $verify_details['code'] === '107' || $verify_details['has_cancelled_status'] ) {
+                $cancelled = true;
+                break 2;
+            }
+
+            $attempt_diagnostics[] = $format_response_details( $method . ' ' . $req['target_id'], $put_http_code, $put_details, $put_body_text, $put_error )
+                . '; ' . $format_response_details( 'GET ' . $req['target_id'], $verify_http_code, $verify_details, $verify_body );
         }
-
-        $verify_http_code = wp_remote_retrieve_response_code( $verification );
-        $verify_body      = wp_remote_retrieve_body( $verification );
-        $verify_data      = json_decode( $verify_body, true );
-        $verify_details   = $get_response_details( $verify_data );
-        if ( $verify_http_code === 404 || $verify_details['code'] === '107' || $verify_details['has_cancelled_status'] ) {
-            $cancelled = true;
-            break;
-        }
-
-        $attempt_diagnostics[] = $format_response_details( 'PUT ' . $req['target_id'], $put_http_code, $put_details, $put_body_text, $put_error )
-            . '; ' . $format_response_details( 'GET ' . $req['target_id'], $verify_http_code, $verify_details, $verify_body );
     }
 
     if ( ! $cancelled ) {
