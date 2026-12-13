@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.27.0
+ * Version: 2.27.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2003,6 +2003,19 @@ function wcfh_render_dashboard_page() {
                         </button>
                     </div>
                     <div class="wcfh-panel-row">
+                        <strong>Despatch to:</strong>
+                        <span class="wcfh-dest-group" role="radiogroup" aria-label="Despatch email destination">
+                            <?php foreach ( array( 'loc1', 'loc2' ) as $index => $location_key ) :
+                                $location = wcfh_get_apc_location_config( $location_key );
+                            ?>
+                                <label class="wcfh-dest">
+                                    <input type="radio" name="wcfh_despatch_target" class="wcfh-dest-radio" value="<?php echo esc_attr( $location['key'] ); ?>" <?php checked( $index, 0 ); ?>>
+                                    <span>📍 <?php echo esc_html( $location['name'] ); ?></span>
+                                </label>
+                            <?php endforeach; ?>
+                        </span>
+                    </div>
+                    <div class="wcfh-panel-row">
                         <button type="submit" id="wcfh-email-apc-labels-btn" name="wcfh_action" value="email_apc_labels" class="button button-secondary">
                             ✉ Send Selected Labels (1 PDF)
                         </button>
@@ -2019,6 +2032,19 @@ function wcfh_render_dashboard_page() {
                     <h2>3. Delivery Notes</h2>
                     <p class="wcfh-panel-desc">Tick items and quantities in the table for partial shipments, then email or preview the notes.</p>
                     <div class="wcfh-panel-row">
+                        <strong>Despatch to:</strong>
+                        <span class="wcfh-dest-group" role="radiogroup" aria-label="Despatch email destination">
+                            <?php foreach ( array( 'loc1', 'loc2' ) as $index => $location_key ) :
+                                $location = wcfh_get_apc_location_config( $location_key );
+                            ?>
+                                <label class="wcfh-dest">
+                                    <input type="radio" name="wcfh_despatch_target_dn" class="wcfh-dest-radio" value="<?php echo esc_attr( $location['key'] ); ?>" <?php checked( $index, 0 ); ?>>
+                                    <span>📍 <?php echo esc_html( $location['name'] ); ?></span>
+                                </label>
+                            <?php endforeach; ?>
+                        </span>
+                    </div>
+                    <div class="wcfh-panel-row">
                         <button type="submit" name="wcfh_action" value="email_delivery_notes" class="button">
                             📋 Email Delivery Notes (1 PDF)
                         </button>
@@ -2031,17 +2057,7 @@ function wcfh_render_dashboard_page() {
 
             <!-- Shared despatch email options (used by the APC Labels and Delivery Notes emails) -->
             <div class="wcfh-despatch-strip">
-                <strong>Despatch email:</strong>
-<span class="wcfh-dest-group" role="radiogroup" aria-label="Despatch email destination">
-                    <?php foreach ( array( 'loc1', 'loc2' ) as $index => $location_key ) :
-                        $location = wcfh_get_apc_location_config( $location_key );
-                    ?>
-                        <label class="wcfh-dest">
-                            <input type="radio" name="wcfh_despatch_target" value="<?php echo esc_attr( $location['key'] ); ?>" <?php checked( $index, 0 ); ?>>
-                            <span>📍 <?php echo esc_html( $location['name'] ); ?></span>
-                        </label>
-                    <?php endforeach; ?>
-                </span>
+                <strong>4. Covering email note:</strong>
                 <textarea name="wcfh_special_comments" rows="2" cols="50" placeholder="Special comments for despatch (added to the covering email)" aria-label="Special comments for the despatch email"></textarea>
                 <?php $cc_preview = wcfh_sanitize_email_list( get_option( 'wcfh_despatch_cc_emails', '' ) ); ?>
                 <span style="font-size:12px;color:#50575e;"><?php echo $cc_preview !== '' ? 'Copied to: ' . esc_html( $cc_preview ) : 'No copy addresses set (see Settings).'; ?></span>
@@ -2551,6 +2567,12 @@ function wcfh_render_dashboard_page() {
         }
 
         const mainForm = document.getElementById('wcfh-main-form');
+        // Keep the APC Labels and Delivery Notes destination buttons in step.
+        document.querySelectorAll('.wcfh-dest-radio').forEach(function(radio) {
+            radio.addEventListener('change', function() {
+                document.querySelectorAll('.wcfh-dest-radio[value="' + radio.value + '"]').forEach(function(other) { other.checked = true; });
+            });
+        });
         const emailLabelsBtn = document.getElementById('wcfh-email-apc-labels-btn');
         if (mainForm && emailLabelsBtn) {
             mainForm.addEventListener('submit', async function(event) {
