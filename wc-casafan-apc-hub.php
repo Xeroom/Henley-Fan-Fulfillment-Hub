@@ -2028,7 +2028,7 @@ function wcfh_render_dashboard_page() {
                 .wcfh-dest-group { display:inline-flex; gap:6px; }
                 .wcfh-dest input { position:absolute; opacity:0; pointer-events:none; }
                 .wcfh-dest span { display:inline-block; padding:3px 10px; font-size:12px; line-height:1.5; border:1px solid #8c8f94; border-radius:4px; background:#fff; cursor:pointer; font-weight:500; }
-                .wcfh-btn-row { display:grid; grid-template-columns:repeat(auto-fill,190px); justify-content:start; gap:8px; margin-bottom:8px; align-items:start; }
+                .wcfh-btn-row { display:grid; grid-template-columns:repeat(auto-fill,235px); justify-content:start; gap:8px; margin-bottom:8px; align-items:start; }
                 .wcfh-btn-row .button { width:100%; text-align:center; box-sizing:border-box; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:2.15384615; min-height:30px; }
                 .wcfh-dest input:checked + span { background:#0d4a2a; border-color:#0d4a2a; color:#fff; }
                 .wcfh-dest input:focus-visible + span { outline:2px solid #2271b1; outline-offset:2px; }
