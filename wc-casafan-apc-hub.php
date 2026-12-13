@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.27.0
+ * Version: 2.27.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1013,9 +1013,12 @@ function wcfh_ajax_prepare_apc_label_email() {
         wp_send_json_error( array( 'message' => 'Select a valid APC despatch destination.' ), 400 );
     }
     $location   = wcfh_get_apc_location_config( $target );
-    $recipients = wcfh_get_apc_despatch_recipients( $location );
-    if ( is_wp_error( $recipients ) ) {
-        wp_send_json_error( array( 'message' => $recipients->get_error_message() ), 400 );
+    $is_preview = ! empty( $_POST['preview'] );
+    if ( ! $is_preview ) {
+        $recipients = wcfh_get_apc_despatch_recipients( $location );
+        if ( is_wp_error( $recipients ) ) {
+            wp_send_json_error( array( 'message' => $recipients->get_error_message() ), 400 );
+        }
     }
 
     $raw_ids    = isset( $_POST['order_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['order_ids'] ) ) : '';
@@ -2004,7 +2007,10 @@ function wcfh_render_dashboard_page() {
                     </div>
                     <div class="wcfh-panel-row">
                         <button type="submit" id="wcfh-email-apc-labels-btn" name="wcfh_action" value="email_apc_labels" class="button button-secondary">
-                            ✉ Send Selected Labels (1 PDF)
+                            ✉ Email Selected Labels (1 PDF)
+                        </button>
+                        <button type="submit" id="wcfh-preview-apc-labels-btn" name="wcfh_action" value="preview_apc_labels" class="button">
+                            🖨️ Preview/Print Labels
                         </button>
                     </div>
                     <div style="font-size:12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
@@ -2554,10 +2560,12 @@ function wcfh_render_dashboard_page() {
         const emailLabelsBtn = document.getElementById('wcfh-email-apc-labels-btn');
         if (mainForm && emailLabelsBtn) {
             mainForm.addEventListener('submit', async function(event) {
-                if (!event.submitter || event.submitter.value !== 'email_apc_labels') {
+                const submitValue = event.submitter ? event.submitter.value : '';
+                if (submitValue !== 'email_apc_labels' && submitValue !== 'preview_apc_labels') {
                     return;
                 }
                 event.preventDefault();
+                const isPreview = submitValue === 'preview_apc_labels';
 
                 const selectedIds = Array.from(mainForm.querySelectorAll('input[name="order_ids[]"]:checked'))
                     .map(function(input) { return input.value; });
@@ -2568,9 +2576,13 @@ function wcfh_render_dashboard_page() {
 
                 const targetRadio = mainForm.querySelector('input[name="wcfh_despatch_target"]:checked');
                 const targetLocation = targetRadio ? targetRadio.value : 'loc1';
-                const originalText = emailLabelsBtn.textContent;
+                const actionBtn = event.submitter;
+                const originalText = actionBtn.textContent;
+                // Open the tab synchronously so popup blockers allow it.
+                const previewWin = isPreview ? window.open('', '_blank') : null;
                 emailLabelsBtn.disabled = true;
-                emailLabelsBtn.textContent = 'Preparing labels...';
+                actionBtn.disabled = true;
+                actionBtn.textContent = 'Preparing labels...';
 
                 try {
                     const nonce = <?php echo wp_json_encode( wp_create_nonce( 'wcfh_email_apc_labels' ) ); ?>;
@@ -2578,6 +2590,7 @@ function wcfh_render_dashboard_page() {
                     prepareBody.append('action', 'wcfh_prepare_apc_label_email');
                     prepareBody.append('nonce', nonce);
                     prepareBody.append('target_location', targetLocation);
+                    if (isPreview) prepareBody.append('preview', '1');
                     prepareBody.append('order_ids', selectedIds.join(','));
 
                     const prepareResponse = await fetch(ajaxUrl, {
@@ -2591,7 +2604,7 @@ function wcfh_render_dashboard_page() {
                         throw new Error(prepareResult && prepareResult.data && prepareResult.data.message ? prepareResult.data.message : 'Could not load the selected APC labels.');
                     }
 
-                    emailLabelsBtn.textContent = 'Merging PDF labels...';
+                    actionBtn.textContent = 'Merging PDF labels...';
                     const pdfLib = await loadPdfLib();
                     const mergedPdf = await pdfLib.PDFDocument.create();
                     for (const label of prepareResult.data.labels) {
@@ -2605,6 +2618,15 @@ function wcfh_render_dashboard_page() {
                         pages.forEach(function(page) { mergedPdf.addPage(page); });
                     }
                     const mergedBytes = await mergedPdf.save();
+                    if (isPreview) {
+                        const previewUrl = URL.createObjectURL(new Blob([mergedBytes], { type: 'application/pdf' }));
+                        if (previewWin) {
+                            previewWin.location = previewUrl;
+                        } else {
+                            window.open(previewUrl, '_blank');
+                        }
+                        return;
+                    }
                     const targetName = prepareResult.data.location_name || targetLocation;
                     const safeName = targetName.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || targetLocation;
                     const now = new Date();
@@ -2619,7 +2641,7 @@ function wcfh_render_dashboard_page() {
                     uploadBody.append('order_ids', selectedIds.join(','));
                     uploadBody.append('merged_pdf', new Blob([mergedBytes], { type: 'application/pdf' }), filename);
 
-                    emailLabelsBtn.textContent = 'Emailing merged PDF...';
+                    actionBtn.textContent = 'Emailing merged PDF...';
                     const sendResponse = await fetch(ajaxUrl, {
                         method: 'POST',
                         credentials: 'same-origin',
@@ -2648,10 +2670,12 @@ function wcfh_render_dashboard_page() {
                         statusCell.appendChild(document.createElement('br'));
                     });
                 } catch (error) {
-                    showAjaxNotice('error', error && error.message ? error.message : 'Could not merge and email APC labels.', 'APC Labels Error: ');
+                    if (previewWin) previewWin.close();
+                    showAjaxNotice('error', error && error.message ? error.message : 'Could not merge APC labels.', 'APC Labels Error: ');
                 } finally {
                     emailLabelsBtn.disabled = false;
-                    emailLabelsBtn.textContent = originalText;
+                    actionBtn.disabled = false;
+                    actionBtn.textContent = originalText;
                 }
             });
         }
