@@ -240,6 +240,7 @@ function wcfh_register_settings() {
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_name', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'The Henley Fan Company Ltd' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_address', array( 'sanitize_callback' => 'sanitize_textarea_field', 'default' => "Unit 1, 22 Harrison Close\nTwyford, Berkshire, RG10 0LL" ) );
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_phone', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '01256 636 509' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_despatch_cc_emails', array( 'sanitize_callback' => 'wcfh_sanitize_email_list', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_fulfillment_admin_name', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_web', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'www.henleyfan.com' ) );
 }
@@ -476,6 +477,13 @@ function wcfh_render_settings_page() {
                         L: <input type="number" min="1" name="wcfh_apc_default_length" value="<?php echo esc_attr( get_option( 'wcfh_apc_default_length', 40 ) ); ?>" class="small-text" /> &times;
                         W: <input type="number" min="1" name="wcfh_apc_default_width" value="<?php echo esc_attr( get_option( 'wcfh_apc_default_width', 40 ) ); ?>" class="small-text" /> &times;
                         H: <input type="number" min="1" name="wcfh_apc_default_height" value="<?php echo esc_attr( get_option( 'wcfh_apc_default_height', 30 ) ); ?>" class="small-text" /> cm
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Copy Despatch Emails To</th>
+                    <td>
+                        <input type="text" name="wcfh_despatch_cc_emails" value="<?php echo esc_attr( get_option( 'wcfh_despatch_cc_emails', '' ) ); ?>" class="regular-text" placeholder="name@example.com, other@example.com" />
+                        <p class="description">Comma-separated. These addresses are copied (Cc) on every APC label and delivery note email sent to despatch. Invalid addresses are dropped when you save.</p>
                     </td>
                 </tr>
                 <tr>
@@ -954,6 +962,28 @@ function wcfh_get_apc_label_email_data( $order_ids ) {
     );
 }
 
+function wcfh_sanitize_email_list( $value ) {
+    $emails = array();
+    foreach ( preg_split( '/[,;\s]+/', (string) $value, -1, PREG_SPLIT_NO_EMPTY ) as $email ) {
+        $email = sanitize_email( $email );
+        if ( $email !== '' && is_email( $email ) ) {
+            $emails[] = $email;
+        }
+    }
+
+    return implode( ', ', array_values( array_unique( $emails ) ) );
+}
+
+// Cc addresses for despatch emails, excluding anyone already a primary recipient.
+function wcfh_get_despatch_cc_emails( $recipients = array() ) {
+    $cc     = array_filter( array_map( 'trim', explode( ',', wcfh_sanitize_email_list( get_option( 'wcfh_despatch_cc_emails', '' ) ) ) ), 'strlen' );
+    $lower  = array_map( 'strtolower', (array) $recipients );
+
+    return array_values( array_filter( $cc, function( $email ) use ( $lower ) {
+        return ! in_array( strtolower( $email ), $lower, true );
+    } ) );
+}
+
 function wcfh_get_apc_despatch_recipients( $location ) {
     $addresses = array_filter( array_map( 'trim', explode( ',', (string) $location['despatch_email'] ) ), 'strlen' );
     if ( empty( $addresses ) ) {
@@ -1116,6 +1146,10 @@ function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
     ) );
     $subject      = sprintf( 'APC labels for %s (%d orders)', $location['name'], count( $label_data['rows'] ) );
     $headers      = array( 'Content-Type: text/html; charset=UTF-8' );
+    $cc_emails    = wcfh_get_despatch_cc_emails( $recipients );
+    foreach ( $cc_emails as $cc_email ) {
+        $headers[] = 'Cc: ' . $cc_email;
+    }
     $sent         = wp_mail( $recipients, $subject, $body, $headers, array( $temp_path ) );
     $deleted      = ! file_exists( $temp_path ) || unlink( $temp_path );
     $dir_removed  = ! is_dir( $temp_dir ) || rmdir( $temp_dir );
@@ -1127,17 +1161,19 @@ function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
     $metadata_failures = array();
     foreach ( $label_data['orders'] as $order ) {
         $order->update_meta_data( '_apc_labels_emailed_to', $location['key'] );
-        $order->add_order_note( sprintf( 'Merged APC label PDF emailed to %s (%s).', $location['name'], implode( ', ', $recipients ) ) );
+        $order->add_order_note( sprintf( 'Merged APC label PDF emailed to %s (%s)%s.', $location['name'], implode( ', ', $recipients ), ! empty( $cc_emails ) ? ', cc ' . implode( ', ', $cc_emails ) : '' ) );
         if ( ! $order->save() ) {
             $metadata_failures[] = '#' . $order->get_order_number();
         }
     }
 
     $message = sprintf(
-        'Merged labels for %d order(s) (%d box(es)) and emailed the PDF to %s.',
+        'Success! APC labels for %d order(s) (%d box(es)) emailed to %s (%s)%s.',
         count( $label_data['rows'] ),
         $box_total,
-        $location['name']
+        $location['name'],
+        implode( ', ', $recipients ),
+        ! empty( $cc_emails ) ? ', copied to ' . implode( ', ', $cc_emails ) : ''
     );
     if ( ! empty( $metadata_failures ) ) {
         $message .= ' Email was sent, but tracking metadata could not be saved for: ' . implode( ', ', $metadata_failures ) . '.';
@@ -1633,11 +1669,16 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
         }
         return new WP_Error( 'wcfh_dn_temp_pdf_failed', $message );
     }
+    $dn_headers = array( 'Content-Type: text/html; charset=UTF-8' );
+    $cc_emails  = wcfh_get_despatch_cc_emails( $recipients );
+    foreach ( $cc_emails as $cc_email ) {
+        $dn_headers[] = 'Cc: ' . $cc_email;
+    }
     $sent = wp_mail(
         $recipients,
         sprintf( 'Delivery notes / picking slips for %s (%d orders)', $location['name'], count( $notes ) ),
         wcfh_build_despatch_email_html( 'despatch notes' ),
-        array( 'Content-Type: text/html; charset=UTF-8' ),
+        $dn_headers,
         array( $temp_pdf )
     );
     $deleted = ! file_exists( $temp_pdf ) || unlink( $temp_pdf );
@@ -1653,12 +1694,18 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
     $metadata_failures = array();
     foreach ( $orders as $order ) {
         $order->update_meta_data( '_wcfh_dn_sent_to', $location['key'] );
-        $order->add_order_note( sprintf( 'Delivery note / picking slip PDF emailed to %s (%s).', $location['name'], implode( ', ', $recipients ) ) );
+        $order->add_order_note( sprintf( 'Delivery note / picking slip PDF emailed to %s (%s)%s.', $location['name'], implode( ', ', $recipients ), ! empty( $cc_emails ) ? ', cc ' . implode( ', ', $cc_emails ) : '' ) );
         if ( ! $order->save() ) {
             $metadata_failures[] = '#' . $order->get_order_number();
         }
     }
-    $message = sprintf( 'Emailed delivery notes for %d order(s) to %s.', count( $orders ), $location['name'] );
+    $message = sprintf(
+        'Success! Delivery notes for %d order(s) emailed to %s (%s)%s.',
+        count( $orders ),
+        $location['name'],
+        implode( ', ', $recipients ),
+        ! empty( $cc_emails ) ? ', copied to ' . implode( ', ', $cc_emails ) : ''
+    );
     if ( ! empty( $metadata_failures ) ) {
         $message .= ' Email was sent, but delivery-note metadata could not be saved for: ' . implode( ', ', $metadata_failures ) . '.';
     }
@@ -1852,7 +1899,7 @@ function wcfh_render_dashboard_page() {
             Henley Fan Fulfillment Hub
             <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_force_hub_update' ), 'wcfh_check_install_hub_update' ) ); ?>" class="page-title-action">🔄 Check &amp; Install Hub Update (v<?php echo esc_html( wcfh_get_installed_plugin_version() ); ?>)</a>
         </h1>
-        <p>Select orders below to email sequential <strong>Casafan POs</strong> (Next: <code>Casafan PO <?php echo esc_html( $next_po ); ?></code> to <code><?php echo esc_html( $casafan_email ); ?></code>) or generate <strong>APC Hypaship Labels</strong>.</p>
+        <p>Select orders below, then use the panels to send POs to <code><?php echo esc_html( $casafan_email ); ?></code>, create and email APC labels, or send delivery notes.</p>
 
         <?php if ( ! empty( $notice_message ) ) : ?>
             <div class="notice notice-<?php echo esc_attr( $notice_type ); ?> is-dismissible">
@@ -1887,48 +1934,81 @@ function wcfh_render_dashboard_page() {
         <form method="post" action="<?php echo esc_url( add_query_arg( 'view', $current_view, $base_page_url ) ); ?>" id="wcfh-main-form">
             <?php wp_nonce_field( 'wcfh_bulk_action_nonce' ); ?>
 
-            <!-- Action Buttons Bar -->
-            <div class="tablenav top" style="height: auto; padding: 10px 0; clear: both;">
-                <div class="alignleft actions" style="width: 100%; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-                    <button type="submit" name="wcfh_action" value="send_casafan_po" class="button button-secondary">
-                        ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
-                    </button>
+            <!-- Action Panels -->
+            <style>
+                .wcfh-panels { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; margin:10px 0; }
+                .wcfh-panel { background:#fff; border:1px solid #ccd0d4; border-top:4px solid #0d4a2a; border-radius:4px; padding:12px 14px; box-sizing:border-box; }
+                .wcfh-panel h2 { margin:0 0 4px; font-size:15px; }
+                .wcfh-panel p.wcfh-panel-desc { margin:0 0 10px; color:#50575e; font-size:12px; }
+                .wcfh-panel .wcfh-panel-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px; }
+                .wcfh-despatch-strip { background:#fffbe6; border:1px solid #e0a800; border-radius:4px; padding:10px 14px; margin:0 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+            </style>
+            <div class="wcfh-panels">
+                <div class="wcfh-panel">
+                    <h2>1. Casafan Purchase Orders</h2>
+                    <p class="wcfh-panel-desc">Email the selected orders to Casafan (next PO: <code><?php echo esc_html( $next_po ); ?></code>).</p>
+                    <div class="wcfh-panel-row">
+                        <button type="submit" name="wcfh_action" value="send_casafan_po" class="button button-secondary">
+                            ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
+                        </button>
+                    </div>
+                </div>
 
-                    <button type="submit" name="wcfh_action" value="create_apc" class="button button-primary">
-                        🚚 Create APC Labels
-                    </button>
-                    <select name="wcfh_apc_location" aria-label="APC collection location">
-                        <?php foreach ( array( 'loc1', 'loc2' ) as $location_key ) :
-                            $location = wcfh_get_apc_location_config( $location_key );
-                        ?>
-                            <option value="<?php echo esc_attr( $location['key'] ); ?>"><?php echo esc_html( $location['name'] ); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <select name="wcfh_despatch_target" aria-label="APC label email destination">
-                        <?php foreach ( array( 'loc1', 'loc2' ) as $location_key ) :
-                            $location = wcfh_get_apc_location_config( $location_key );
-                        ?>
-                            <option value="<?php echo esc_attr( $location['key'] ); ?>"><?php echo esc_html( 'Email Labels to ' . $location['name'] ); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <textarea name="wcfh_special_comments" rows="2" cols="34" placeholder="Special comments for despatch (added to the covering email)" aria-label="Special comments for the despatch email" style="vertical-align:middle;background:#fffbe6;border-color:#e0a800;"></textarea>
-                    <button type="submit" id="wcfh-email-apc-labels-btn" name="wcfh_action" value="email_apc_labels" class="button button-secondary">
-                        ✉ Send Selected Labels (1 PDF)
-                    </button>
-                    <button type="submit" name="wcfh_action" value="email_delivery_notes" class="button">
-                        📋 Email Delivery Notes (1 PDF)
-                    </button>
-                    <button type="submit" name="wcfh_action" value="download_delivery_notes" class="button" formtarget="_blank">
-                        🖨️ Preview/Print Delivery Notes
-                    </button>
-
-                    <div style="display: flex; flex-wrap: wrap; align-items: center;">
-                        <span>Auto-complete order &amp; email tracking to customer when APC label is created:</span>
+                <div class="wcfh-panel">
+                    <h2>2. APC Labels</h2>
+                    <p class="wcfh-panel-desc">Book the selected orders with APC, then email the merged labels to despatch.</p>
+                    <div class="wcfh-panel-row">
+                        <select name="wcfh_apc_location" aria-label="APC collection location">
+                            <?php foreach ( array( 'loc1', 'loc2' ) as $location_key ) :
+                                $location = wcfh_get_apc_location_config( $location_key );
+                            ?>
+                                <option value="<?php echo esc_attr( $location['key'] ); ?>"><?php echo esc_html( $location['name'] ); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <button type="submit" name="wcfh_action" value="create_apc" class="button button-primary">
+                            🚚 Create APC Labels
+                        </button>
+                    </div>
+                    <div class="wcfh-panel-row">
+                        <button type="submit" id="wcfh-email-apc-labels-btn" name="wcfh_action" value="email_apc_labels" class="button button-secondary">
+                            ✉ Send Selected Labels (1 PDF)
+                        </button>
+                    </div>
+                    <div style="font-size:12px;">
+                        <span>Auto-complete order &amp; email tracking to customer when label is created:</span>
                         <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="yes" <?php checked( $auto_complete_pref, 'yes' ); ?>> Yes</label>
                         <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="no" <?php checked( $auto_complete_pref, 'no' ); ?>> No</label>
                         <span id="wcfh-auto-complete-saved" style="font-size:11px; color:#1e7e34; margin-left:6px;"></span>
                     </div>
                 </div>
+
+                <div class="wcfh-panel">
+                    <h2>3. Delivery Notes</h2>
+                    <p class="wcfh-panel-desc">Tick items and quantities in the table for partial shipments, then email or preview the notes.</p>
+                    <div class="wcfh-panel-row">
+                        <button type="submit" name="wcfh_action" value="email_delivery_notes" class="button">
+                            📋 Email Delivery Notes (1 PDF)
+                        </button>
+                        <button type="submit" name="wcfh_action" value="download_delivery_notes" class="button" formtarget="_blank">
+                            🖨️ Preview/Print Delivery Notes
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Shared despatch email options (used by the APC Labels and Delivery Notes emails) -->
+            <div class="wcfh-despatch-strip">
+                <strong>Despatch email:</strong>
+                <select name="wcfh_despatch_target" aria-label="Despatch email destination">
+                    <?php foreach ( array( 'loc1', 'loc2' ) as $location_key ) :
+                        $location = wcfh_get_apc_location_config( $location_key );
+                    ?>
+                        <option value="<?php echo esc_attr( $location['key'] ); ?>"><?php echo esc_html( 'Send to ' . $location['name'] ); ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <textarea name="wcfh_special_comments" rows="2" cols="50" placeholder="Special comments for despatch (added to the covering email)" aria-label="Special comments for the despatch email"></textarea>
+                <?php $cc_preview = wcfh_sanitize_email_list( get_option( 'wcfh_despatch_cc_emails', '' ) ); ?>
+                <span style="font-size:12px;color:#50575e;"><?php echo $cc_preview !== '' ? 'Copied to: ' . esc_html( $cc_preview ) : 'No copy addresses set (see Settings).'; ?></span>
             </div>
 
             <!-- Live Search & Filter Toolbar -->
