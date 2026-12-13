@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.27.5
+ * Version: 2.27.6
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.5';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.6';
 }
 
 function wcfh_get_saved_github_token() {
@@ -288,6 +288,44 @@ function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
     }
 
     return $config;
+}
+
+// WooCommerce's search matches ANY word ("Peter Lloyd" also finds every other Peter); keep only orders matching ALL words.
+function wcfh_filter_orders_by_search( $orders, $search ) {
+    $terms = preg_split( '/\s+/', strtolower( ltrim( trim( $search ), '#' ) ), -1, PREG_SPLIT_NO_EMPTY );
+    if ( count( $terms ) < 2 ) {
+        return $orders;
+    }
+
+    return array_values( array_filter( $orders, function( $order ) use ( $terms ) {
+        $parts = array(
+            $order->get_order_number(),
+            $order->get_formatted_billing_full_name(),
+            $order->get_formatted_shipping_full_name(),
+            $order->get_billing_company(),
+            $order->get_shipping_company(),
+            $order->get_billing_email(),
+            $order->get_billing_phone(),
+            $order->get_billing_postcode(),
+            $order->get_shipping_postcode(),
+            $order->get_shipping_address_1(),
+            $order->get_billing_address_1(),
+        );
+        foreach ( $order->get_items() as $item ) {
+            $parts[] = $item->get_name();
+            $product = is_callable( array( $item, 'get_product' ) ) ? $item->get_product() : null;
+            if ( $product ) {
+                $parts[] = $product->get_sku();
+            }
+        }
+        $haystack = strtolower( implode( ' ', $parts ) );
+        foreach ( $terms as $term ) {
+            if ( strpos( $haystack, $term ) === false && strpos( str_replace( ' ', '', $haystack ), $term ) === false ) {
+                return false;
+            }
+        }
+        return true;
+    } ) );
 }
 
 function wcfh_get_todays_labeled_orders( $server_search = '' ) {
@@ -1891,6 +1929,10 @@ function wcfh_render_dashboard_page() {
 
     $recent_orders = wc_get_orders( $order_query );
     $today_labeled_orders = wcfh_get_todays_labeled_orders( $server_search );
+    if ( $server_search !== '' ) {
+        $recent_orders        = wcfh_filter_orders_by_search( $recent_orders, $server_search );
+        $today_labeled_orders = wcfh_filter_orders_by_search( $today_labeled_orders, $server_search );
+    }
     $today_labels_count   = count( $today_labeled_orders );
     if ( $current_view === 'today_labels' ) {
         $orders = $today_labeled_orders;
