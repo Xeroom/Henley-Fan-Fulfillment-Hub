@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.26.0
+ * Version: 2.26.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.26.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.26.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1936,7 +1936,7 @@ function wcfh_render_dashboard_page() {
 
             <!-- Action Panels -->
             <style>
-                .wcfh-panels { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; margin:10px 0; }
+                .wcfh-panels { clear:both; display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; margin:10px 0; }
                 .wcfh-panel { background:#fff; border:1px solid #ccd0d4; border-top:4px solid #0d4a2a; border-radius:4px; padding:12px 14px; box-sizing:border-box; }
                 .wcfh-panel h2 { margin:0 0 4px; font-size:15px; }
                 .wcfh-panel p.wcfh-panel-desc { margin:0 0 10px; color:#50575e; font-size:12px; }
@@ -1974,7 +1974,7 @@ function wcfh_render_dashboard_page() {
                             ✉ Send Selected Labels (1 PDF)
                         </button>
                     </div>
-                    <div style="font-size:12px;">
+                    <div style="font-size:12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                         <span>Auto-complete order &amp; email tracking to customer when label is created:</span>
                         <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="yes" <?php checked( $auto_complete_pref, 'yes' ); ?>> Yes</label>
                         <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="no" <?php checked( $auto_complete_pref, 'no' ); ?>> No</label>
