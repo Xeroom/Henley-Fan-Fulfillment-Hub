@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.27.0
+ * Version: 2.27.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -108,6 +108,18 @@ function wcfh_handle_force_hub_update() {
             $notice_message = 'The latest Hub version could not be read from GitHub.';
         } else {
             $remote_ver = trim( $m[1] );
+            // raw.githubusercontent.com is CDN-cached for a few minutes; cross-check the uncached API.
+            $api_headers = array( 'User-Agent' => 'WordPress', 'Accept' => 'application/vnd.github.raw+json' );
+            $api_token   = wcfh_get_saved_github_token();
+            if ( $api_token !== '' ) {
+                $api_headers['Authorization'] = 'Bearer ' . $api_token;
+            }
+            $api_res = wp_remote_get( 'https://api.github.com/repos/Xeroom/Henley-Fan-Fulfillment-Hub/contents/wc-casafan-apc-hub.php?ref=main&t=' . time(), array( 'timeout' => 30, 'headers' => $api_headers ) );
+            if ( ! is_wp_error( $api_res ) && wp_remote_retrieve_response_code( $api_res ) === 200
+                && preg_match( '/^\s*\*\s*Version:\s*([^\r\n]+)/m', wp_remote_retrieve_body( $api_res ), $api_m )
+                && version_compare( trim( $api_m[1] ), $remote_ver, '>' ) ) {
+                $remote_ver = trim( $api_m[1] );
+            }
             if ( ! version_compare( $remote_ver, $current_ver, '>' ) ) {
                 $notice_type    = 'success';
                 $notice_message = 'Already running the latest version (v' . $current_ver . ').';
