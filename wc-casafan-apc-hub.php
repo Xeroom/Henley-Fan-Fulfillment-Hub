@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.33.5
+ * Version: 2.33.6
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.5';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.6';
 }
 
 function wcfh_get_saved_github_token() {
@@ -334,12 +334,12 @@ function wcfh_filter_orders_by_search( $orders, $search ) {
 }
 
 // APC rejects a blank phone: try the shipping phone, then billing, then the office number.
-function wcfh_get_apc_contact_phone( $order ) {
+function wcfh_get_apc_contact_phone( $order, $office_fallback = true ) {
     $candidates = array(
         method_exists( $order, 'get_shipping_phone' ) ? $order->get_shipping_phone() : '',
         $order->get_meta( '_shipping_phone' ),
         $order->get_billing_phone(),
-        get_option( 'wcfh_dn_company_phone', '01256 636 509' ),
+        $office_fallback ? get_option( 'wcfh_dn_company_phone', '01256 636 509' ) : '',
     );
     foreach ( $candidates as $phone ) {
         $phone = trim( (string) $phone );
@@ -2675,7 +2675,7 @@ function wcfh_render_dashboard_page() {
                         </td>
                         <th style="width: 75px;">Order #</th>
                         <th style="width: 110px;">Date</th>
-                        <th style="width: 150px;">Customer &amp; Postcode</th>
+                        <th style="width: 150px;">Customer, Postcode &amp; Phone</th>
                         <th>Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 185px;">Label Instructions</th>
                         <th style="width: 100px;">Casafan PO</th>
@@ -2775,6 +2775,8 @@ function wcfh_render_dashboard_page() {
                                 <td>
                                     <strong><?php echo esc_html( $customer_name ); ?></strong><br>
                                     <span style="color: #555;"><?php echo esc_html( $postcode ); ?></span>
+                                    <?php $contact_phone = wcfh_get_apc_contact_phone( $order, false ); ?>
+                                    <?php if ( $contact_phone !== '' ) : ?><br><span style="color: #555;">📞 <?php echo esc_html( $contact_phone ); ?></span><?php endif; ?>
                                 </td>
                                 <td>
                                     <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
