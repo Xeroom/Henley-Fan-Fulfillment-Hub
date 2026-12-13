@@ -2050,7 +2050,7 @@ function wcfh_render_dashboard_page() {
                     <h2>2. APC Labels</h2>
                     <p class="wcfh-panel-desc">Book the selected orders with APC, then email the merged labels to despatch.</p>
                     <div class="wcfh-panel-row">
-                        <strong>Despatch to:</strong>
+                        <strong>Send to:</strong>
                         <span class="wcfh-dest-group" role="radiogroup" aria-label="APC collection location and despatch destination">
                             <?php foreach ( array( 'loc1', 'loc2' ) as $index => $location_key ) :
                                 $location = wcfh_get_apc_location_config( $location_key );
@@ -2085,7 +2085,7 @@ function wcfh_render_dashboard_page() {
                     <h2>3. Delivery Notes</h2>
                     <p class="wcfh-panel-desc">Tick items and quantities in the table for partial shipments, then email or preview the notes.</p>
                     <div class="wcfh-panel-row">
-                        <strong>Despatch to:</strong>
+                        <strong>Send to:</strong>
                         <span class="wcfh-dest-group" role="radiogroup" aria-label="Despatch email destination">
                             <?php foreach ( array( 'loc1', 'loc2' ) as $index => $location_key ) :
                                 $location = wcfh_get_apc_location_config( $location_key );
