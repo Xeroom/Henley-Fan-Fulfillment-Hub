@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.31.5
+ * Version: 2.32.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.31.5';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.32.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -336,31 +336,47 @@ function wcfh_filter_orders_by_search( $orders, $search ) {
 // WooCommerce's built-in search ignores consignment, PO, Xero and custom order-number meta, so look those up directly.
 function wcfh_find_orders_by_reference_meta( $search ) {
     $search = trim( ltrim( trim( $search ), '#' ) );
-    if ( $search === '' || preg_match( '/\s/', $search ) ) {
+    if ( $search === '' ) {
         return array();
     }
-    $meta_query = array( 'relation' => 'OR' );
-    foreach ( array( '_apc_consignment_number', '_apc_order_id', '_casafan_po_number', '_xero_invoice_number', '_order_number' ) as $key ) {
-        $meta_query[] = array( 'key' => $key, 'value' => $search, 'compare' => 'LIKE' );
+    // APC shows consignment numbers with spaces/dashes, and the plugin stores an 00-padded form for short numbers.
+    $compact  = preg_replace( '/[\s\-]+/', '', $search );
+    $variants = array_unique( array_filter( array( $search, $compact, wcfh_normalize_waybill( $compact ) ) ) );
+    $statuses = array_keys( wc_get_order_statuses() );
+    $keys     = array( '_apc_consignment_number', '_apc_order_id', '_casafan_po_number', '_xero_invoice_number', '_order_number' );
+    $found    = array();
+
+    $add = function( $order ) use ( &$found ) {
+        if ( is_object( $order ) && ! is_a( $order, 'WC_Order_Refund' ) ) {
+            $found[ $order->get_id() ] = $order;
+        }
+    };
+    if ( ctype_digit( $compact ) && strlen( $compact ) < 10 ) {
+        $add( wc_get_order( absint( $compact ) ) );
     }
-    if ( ctype_digit( $search ) ) {
-        $by_id = wc_get_order( absint( $search ) );
-        if ( $by_id && ! is_a( $by_id, 'WC_Order_Refund' ) ) {
-            $direct = array( $by_id );
+    foreach ( $keys as $key ) {
+        foreach ( $variants as $value ) {
+            foreach ( array( '=', 'LIKE' ) as $compare ) {
+                try {
+                    $rows = wc_get_orders( array(
+                        'type'       => 'shop_order',
+                        'status'     => $statuses,
+                        'limit'      => 50,
+                        'orderby'    => 'date',
+                        'order'      => 'DESC',
+                        'meta_query' => array( array( 'key' => $key, 'value' => $value, 'compare' => $compare ) ),
+                    ) );
+                } catch ( Throwable $e ) {
+                    $rows = array();
+                }
+                foreach ( (array) $rows as $row ) {
+                    $add( $row );
+                }
+            }
         }
     }
-    $found = wc_get_orders( array(
-        'type'       => 'shop_order',
-        'status'     => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
-        'limit'      => 50,
-        'orderby'    => 'date',
-        'order'      => 'DESC',
-        'meta_query' => $meta_query,
-    ) );
 
-    $found = is_array( $found ) ? $found : array();
-
-    return isset( $direct ) ? array_merge( $direct, $found ) : $found;
+    return array_values( $found );
 }
 
 function wcfh_get_todays_labeled_orders( $server_search = '' ) {
@@ -2232,7 +2248,7 @@ function wcfh_render_dashboard_page() {
     $server_search = isset( $_GET['s_order'] ) ? sanitize_text_field( wp_unslash( $_GET['s_order'] ) ) : '';
     $order_query = array(
         'type'     => 'shop_order',
-        'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+        'status'   => $server_search !== '' ? array_keys( wc_get_order_statuses() ) : array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
         'limit'    => $server_search !== '' ? 100 : 25,
         'orderby'  => 'date',
         'order'    => 'DESC',
@@ -2324,6 +2340,9 @@ function wcfh_render_dashboard_page() {
         <?php endif; ?>
 
         <div id="wcfh-ajax-notices" aria-live="polite"></div>
+        <?php if ( $server_search !== '' ) : ?>
+            <div class="notice notice-info inline"><p>Search for <strong><?php echo esc_html( $server_search ); ?></strong> found <strong><?php echo count( $orders ); ?></strong> order(s) across all statuses. <a href="<?php echo esc_url( $base_page_url ); ?>">Clear search</a></p></div>
+        <?php endif; ?>
 
         <!-- View Tabs -->
         <ul class="subsubsub" style="margin-bottom: 10px;">
