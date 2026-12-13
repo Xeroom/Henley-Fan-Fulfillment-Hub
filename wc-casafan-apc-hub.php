@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.28.0
+ * Version: 2.28.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.28.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.28.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2066,6 +2066,10 @@ function wcfh_render_dashboard_page() {
                 .wcfh-btn-row .button { width:100%; text-align:center; box-sizing:border-box; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:2.15384615; min-height:30px; }
                 .wcfh-dest input:checked + span { background:#0d4a2a; border-color:#0d4a2a; color:#fff; }
                 .wcfh-dest input:focus-visible + span { outline:2px solid #2271b1; outline-offset:2px; }
+                .wcfh-note-modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100000; align-items:center; justify-content:center; }
+                .wcfh-note-modal.open { display:flex; }
+                .wcfh-note-modal .wcfh-note-box { background:#fff; border-radius:6px; padding:16px 18px; width:min(480px,92vw); box-shadow:0 8px 30px rgba(0,0,0,.3); }
+                .wcfh-note-modal textarea { width:100%; }
                 .wcfh-dn-line.wcfh-dn-off { opacity:.5; text-decoration:line-through; }
                 .wcfh-despatch-strip { background:#fffbe6; border:1px solid #e0a800; border-radius:4px; padding:10px 14px; margin:0 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
             </style>
@@ -2309,10 +2313,9 @@ function wcfh_render_dashboard_page() {
                                 </td>
                                 <td>
                                     <?php echo implode( '<br>', $items_html ); ?>
-                                    <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]"
-                                              rows="2"
-                                              placeholder="Note to customer (printed on the delivery note and saved to the order)"
-                                              style="width: 100%; margin-top: 6px; font-size: 12px; background:#fffbe6;"><?php echo esc_textarea( (string) $order->get_meta( '_wcfh_dn_customer_note' ) ); ?></textarea>
+                                    <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
+                                    <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]" class="wcfh-dn-note-field" style="display:none;"><?php echo esc_textarea( $saved_dn_note ); ?></textarea>
+                                    <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" style="margin-top:4px;" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
                                 </td>
                                 <td>
                                     <textarea name="delivery_instructions[<?php echo esc_attr( $order_id ); ?>]"
@@ -2654,6 +2657,37 @@ function wcfh_render_dashboard_page() {
         }
 
         const mainForm = document.getElementById('wcfh-main-form');
+        (function() {
+            const modal = document.createElement('div');
+            modal.className = 'wcfh-note-modal';
+            modal.innerHTML = '<div class="wcfh-note-box"><h3 style="margin:0 0 4px;"></h3><p style="margin:0 0 8px;color:#50575e;font-size:12px;">Printed on the delivery note and saved to the order.</p><textarea rows="5"></textarea><p style="margin:10px 0 0;text-align:right;"><button type="button" class="button wcfh-note-cancel">Cancel</button> <button type="button" class="button button-primary wcfh-note-save">Save note</button></p></div>';
+            document.body.appendChild(modal);
+            const title = modal.querySelector('h3');
+            const area = modal.querySelector('textarea');
+            let activeField = null;
+            let activeBtn = null;
+            const close = function() { modal.classList.remove('open'); activeField = null; activeBtn = null; };
+            document.addEventListener('click', function(e) {
+                const btn = e.target.closest('.wcfh-dn-note-btn');
+                if (!btn) return;
+                activeBtn = btn;
+                activeField = btn.parentElement.querySelector('.wcfh-dn-note-field');
+                title.textContent = 'Note to customer - Order #' + btn.getAttribute('data-order');
+                area.value = activeField ? activeField.value : '';
+                modal.classList.add('open');
+                area.focus();
+            });
+            modal.querySelector('.wcfh-note-cancel').addEventListener('click', close);
+            modal.addEventListener('click', function(e) { if (e.target === modal) close(); });
+            document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && modal.classList.contains('open')) close(); });
+            modal.querySelector('.wcfh-note-save').addEventListener('click', function() {
+                if (activeField && activeBtn) {
+                    activeField.value = area.value.trim();
+                    activeBtn.textContent = '📝 ' + (activeField.value !== '' ? 'Note ✓' : 'Note');
+                }
+                close();
+            });
+        })();
         // Keep the APC Labels and Delivery Notes destination buttons in step.
         document.querySelectorAll('.wcfh-dest-radio').forEach(function(radio) {
             radio.addEventListener('change', function() {
