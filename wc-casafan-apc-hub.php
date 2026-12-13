@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.33.6
+ * Version: 2.33.7
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.6';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.7';
 }
 
 function wcfh_get_saved_github_token() {
@@ -241,6 +241,7 @@ function wcfh_register_settings() {
     register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_company', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_address1', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_city', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_phone', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_loc2_collection_postcode', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_service_code', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'ND16' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_product_description', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'Ceiling fans' ) );
@@ -284,6 +285,7 @@ function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
             'address1' => trim( (string) get_option( 'wcfh_apc_loc2_collection_address1', '' ) ),
             'city'     => trim( (string) get_option( 'wcfh_apc_loc2_collection_city', '' ) ),
             'postcode' => trim( (string) get_option( 'wcfh_apc_loc2_collection_postcode', '' ) ),
+            'phone'    => trim( (string) get_option( 'wcfh_apc_loc2_collection_phone', '' ) ) ?: trim( (string) get_option( 'wcfh_dn_company_phone', '01256 636 509' ) ),
         );
     }
 
@@ -600,7 +602,8 @@ function wcfh_render_settings_page() {
                         <input type="text" name="wcfh_apc_loc2_collection_company" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_company', '' ) ); ?>" class="regular-text" placeholder="Company Name" /><br>
                         <input type="text" name="wcfh_apc_loc2_collection_address1" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_address1', '' ) ); ?>" class="regular-text" placeholder="Address Line 1" /><br>
                         <input type="text" name="wcfh_apc_loc2_collection_city" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_city', '' ) ); ?>" class="regular-text" placeholder="City" /><br>
-                        <input type="text" name="wcfh_apc_loc2_collection_postcode" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_postcode', '' ) ); ?>" class="regular-text" placeholder="Postcode" />
+                        <input type="text" name="wcfh_apc_loc2_collection_postcode" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_postcode', '' ) ); ?>" class="regular-text" placeholder="Postcode" /><br>
+                        <input type="text" name="wcfh_apc_loc2_collection_phone" value="<?php echo esc_attr( get_option( 'wcfh_apc_loc2_collection_phone', '' ) ); ?>" class="regular-text" placeholder="Collection phone (blank = Delivery Note Phone)" />
                         <p class="description">Optional. Set Address Line 1 and Postcode to send this collection address with warehouse bookings. If omitted, Hypaship uses the account default collection address.</p>
                     </td>
                 </tr>
@@ -3698,6 +3701,10 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 'City'         => mb_substr( $collection['city'], 0, 31 ),
                 'PostalCode'   => $collection['postcode'],
                 'CountryCode'  => 'GB',
+                'Contact'      => array(
+                    'PersonName'  => mb_substr( $collection['company'], 0, 34 ),
+                    'PhoneNumber' => $collection['phone'],
+                ),
             );
         }
 
