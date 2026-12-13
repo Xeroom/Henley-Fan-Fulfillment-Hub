@@ -648,8 +648,100 @@ function wcfh_render_settings_page() {
             });
             </script>
         </form>
+
+        <hr>
+        <h2>Import PO Numbers from CSV</h2>
+        <?php
+        $import_result = get_transient( 'wcfh_po_import_' . get_current_user_id() );
+        if ( is_array( $import_result ) ) {
+            delete_transient( 'wcfh_po_import_' . get_current_user_id() );
+            printf( '<div class="notice notice-%s inline"><p>%s</p></div>', esc_attr( $import_result['type'] ), wp_kses( $import_result['message'], array( 'br' => array() ) ) );
+        }
+        ?>
+        <p>Save your spreadsheet as <strong>CSV</strong> (File &rarr; Save As / Download &rarr; CSV) with a header row. Needed columns: <code>Order #</code> and <code>PO</code>. An optional <code>Xero Inv</code> column also fills the Xero invoice number. Existing PO numbers are overwritten.</p>
+        <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" enctype="multipart/form-data">
+            <input type="hidden" name="action" value="wcfh_import_po_csv">
+            <?php wp_nonce_field( 'wcfh_import_po_csv' ); ?>
+            <input type="file" name="po_csv" accept=".csv,text/csv" required>
+            <?php submit_button( 'Import PO Numbers', 'secondary', 'submit', false ); ?>
+        </form>
     </div>
     <?php
+}
+
+add_action( 'admin_post_wcfh_import_po_csv', 'wcfh_handle_import_po_csv' );
+function wcfh_handle_import_po_csv() {
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! class_exists( 'WooCommerce' ) ) {
+        wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
+    }
+    check_admin_referer( 'wcfh_import_po_csv' );
+
+    $finish = function( $type, $message ) {
+        set_transient( 'wcfh_po_import_' . get_current_user_id(), array( 'type' => $type, 'message' => $message ), 300 );
+        wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-settings' ) );
+        exit;
+    };
+
+    $tmp = isset( $_FILES['po_csv']['tmp_name'] ) ? $_FILES['po_csv']['tmp_name'] : '';
+    if ( $tmp === '' || ! is_uploaded_file( $tmp ) ) {
+        $finish( 'error', 'No CSV file was uploaded.' );
+    }
+    $handle = fopen( $tmp, 'r' );
+    $header = $handle ? fgetcsv( $handle ) : false;
+    if ( ! $header ) {
+        $finish( 'error', 'The file is empty or not a valid CSV. Save the spreadsheet as CSV and try again.' );
+    }
+    $header[0] = preg_replace( '/^\xEF\xBB\xBF/', '', (string) $header[0] );
+    $order_col = $po_col = $xero_col = null;
+    foreach ( $header as $index => $name ) {
+        $name = strtolower( trim( (string) $name ) );
+        if ( $order_col === null && preg_match( '/order/', $name ) ) {
+            $order_col = $index;
+        } elseif ( $xero_col === null && preg_match( '/xero|inv/', $name ) ) {
+            $xero_col = $index;
+        } elseif ( $po_col === null && preg_match( '/\bpo\b|purchase/', $name ) ) {
+            $po_col = $index;
+        }
+    }
+    if ( $order_col === null || $po_col === null ) {
+        $finish( 'error', 'Could not find the columns. The header row needs an "Order #" column and a "PO" column.' );
+    }
+
+    $updated  = 0;
+    $missing  = array();
+    while ( ( $row = fgetcsv( $handle ) ) !== false ) {
+        $order_ref = trim( ltrim( trim( (string) ( $row[ $order_col ] ?? '' ) ), '#' ) );
+        $po        = sanitize_text_field( trim( (string) ( $row[ $po_col ] ?? '' ) ) );
+        if ( $order_ref === '' || $po === '' ) {
+            continue;
+        }
+        $order = ctype_digit( $order_ref ) ? wc_get_order( absint( $order_ref ) ) : null;
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            $matches = wc_get_orders( array( 'limit' => 1, 'meta_key' => '_order_number', 'meta_value' => $order_ref ) );
+            $order   = ! empty( $matches ) ? $matches[0] : null;
+        }
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            $missing[] = $order_ref;
+            continue;
+        }
+        if ( ! preg_match( '/^(?:Casafan\s*)?PO/i', $po ) ) {
+            $po = 'Casafan PO ' . $po;
+        }
+        $order->update_meta_data( '_casafan_po_number', $po );
+        if ( $xero_col !== null && trim( (string) ( $row[ $xero_col ] ?? '' ) ) !== '' ) {
+            $order->update_meta_data( '_xero_invoice_number', sanitize_text_field( trim( $row[ $xero_col ] ) ) );
+        }
+        $order->add_order_note( sprintf( 'PO number %s imported from CSV.', $po ) );
+        $order->save();
+        $updated++;
+    }
+    fclose( $handle );
+
+    $message = sprintf( 'Imported PO numbers for %d order(s).', $updated );
+    if ( ! empty( $missing ) ) {
+        $message .= '<br>Orders not found: ' . esc_html( implode( ', ', array_slice( $missing, 0, 30 ) ) ) . ( count( $missing ) > 30 ? ' ...' : '' );
+    }
+    $finish( ! empty( $missing ) || $updated === 0 ? 'warning' : 'success', $message );
 }
 
 // Helper: Normalize APC Waybill / Consignment Number
