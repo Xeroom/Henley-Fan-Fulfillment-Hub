@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.33.2
+ * Version: 2.33.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.2';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.3';
 }
 
 function wcfh_get_saved_github_token() {
@@ -399,7 +399,25 @@ function wcfh_find_orders_by_reference_meta( $search ) {
     return array_values( $found );
 }
 
+// Cache today's labelled order IDs briefly: the meta queries are slow on large stores and run on every page load.
+add_action( 'woocommerce_after_order_object_save', function() {
+    delete_transient( 'wcfh_today_labeled_ids' );
+} );
+
 function wcfh_get_todays_labeled_orders( $server_search = '' ) {
+    if ( $server_search === '' ) {
+        $cached = get_transient( 'wcfh_today_labeled_ids' );
+        if ( is_array( $cached ) && $cached['day'] === current_time( 'Y-m-d' ) ) {
+            return array_values( array_filter( array_map( 'wc_get_order', $cached['ids'] ) ) );
+        }
+        $labeled = wcfh_query_todays_labeled_orders();
+        set_transient( 'wcfh_today_labeled_ids', array( 'day' => current_time( 'Y-m-d' ), 'ids' => array_map( function( $o ) { return $o->get_id(); }, $labeled ) ), 5 * MINUTE_IN_SECONDS );
+        return $labeled;
+    }
+    return wcfh_query_todays_labeled_orders();
+}
+
+function wcfh_query_todays_labeled_orders() {
     $today         = current_time( 'Y-m-d' );
     $today_compact = current_time( 'Ymd' );
     $base_query       = array(
