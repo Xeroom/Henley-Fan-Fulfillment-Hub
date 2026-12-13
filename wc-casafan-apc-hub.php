@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.32.1
+ * Version: 2.32.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.32.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.32.2';
 }
 
 function wcfh_get_saved_github_token() {
@@ -313,7 +313,7 @@ function wcfh_filter_orders_by_search( $orders, $search ) {
             $order->get_meta( '_apc_consignment_number' ),
             $order->get_meta( '_apc_order_id' ),
             $order->get_meta( '_casafan_po_number' ),
-            $order->get_meta( '_xero_invoice_number' ),
+            wcfh_get_order_invoice_number( $order ),
             $order->get_meta( '_order_number' ),
         );
         foreach ( $order->get_items() as $item ) {
@@ -331,6 +331,19 @@ function wcfh_filter_orders_by_search( $orders, $search ) {
         }
         return true;
     } ) );
+}
+
+// Invoice number: the Xero meta fields first, then the order's post_content field (where the invoice number is stored on these orders).
+function wcfh_get_order_invoice_number( $order ) {
+    foreach ( array( '_xero_invoice_number', '_wc_xero_invoice_id' ) as $key ) {
+        $value = trim( (string) $order->get_meta( $key ) );
+        if ( $value !== '' ) {
+            return $value;
+        }
+    }
+    $content = trim( wp_strip_all_tags( (string) get_post_field( 'post_content', $order->get_id() ) ) );
+
+    return ( $content !== '' && strlen( $content ) <= 40 && ! preg_match( '/\s{2,}|\n/', $content ) ) ? $content : '';
 }
 
 // WooCommerce's built-in search ignores consignment, PO, Xero and custom order-number meta, so look those up directly.
@@ -353,6 +366,13 @@ function wcfh_find_orders_by_reference_meta( $search ) {
     };
     if ( ctype_digit( $compact ) && strlen( $compact ) < 10 ) {
         $add( wc_get_order( absint( $compact ) ) );
+    }
+    global $wpdb;
+    foreach ( $variants as $value ) {
+        $ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'shop_order' AND post_content LIKE %s LIMIT 50", '%' . $wpdb->esc_like( $value ) . '%' ) );
+        foreach ( (array) $ids as $post_id ) {
+            $add( wc_get_order( absint( $post_id ) ) );
+        }
     }
     foreach ( $keys as $key ) {
         foreach ( $variants as $value ) {
@@ -1745,10 +1765,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
         }
         $date = $order->get_date_created();
         $po = isset( $posted_po[ $order_id ] ) ? sanitize_text_field( wp_unslash( $posted_po[ $order_id ] ) ) : (string) $order->get_meta( '_casafan_po_number' );
-        $xero = isset( $posted_xero[ $order_id ] ) ? sanitize_text_field( wp_unslash( $posted_xero[ $order_id ] ) ) : (string) $order->get_meta( '_xero_invoice_number' );
-        if ( $xero === '' ) {
-            $xero = (string) $order->get_meta( '_wc_xero_invoice_id' );
-        }
+        $xero = isset( $posted_xero[ $order_id ] ) ? sanitize_text_field( wp_unslash( $posted_xero[ $order_id ] ) ) : wcfh_get_order_invoice_number( $order );
         if ( isset( $posted_instructions[ $order_id ] ) ) {
             $instructions = sanitize_textarea_field( wp_unslash( $posted_instructions[ $order_id ] ) );
         } else {
@@ -2561,10 +2578,7 @@ function wcfh_render_dashboard_page() {
                                 $date_created = $order->get_date_created();
                                 $date_display = $date_created ? $date_created->date( 'd M Y, H:i' ) : '—';
 
-                                $saved_xero = $order->get_meta( '_xero_invoice_number' );
-                                if ( ! $saved_xero ) {
-                                    $saved_xero = $order->get_meta( '_wc_xero_invoice_id' );
-                                }
+                                $saved_xero = wcfh_get_order_invoice_number( $order );
                                 $sent_po           = $order->get_meta( '_casafan_po_number' );
                                 $apc_consignment   = $order->get_meta( '_apc_consignment_number' );
                                 $apc_order_id      = $order->get_meta( '_apc_order_id' );
@@ -2613,7 +2627,7 @@ function wcfh_render_dashboard_page() {
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
                         ?>
                             <tr class="wcfh-order-row"
-                                data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), $order->get_meta( '_xero_invoice_number' ) ) ) ) ) ); ?>"
+                                data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), wcfh_get_order_invoice_number( $order ) ) ) ) ) ); ?>"
                                 data-order-number="<?php echo esc_attr( strtolower( (string) $order->get_order_number() ) ); ?>"
                                 data-customer="<?php echo esc_attr( strtolower( (string) $customer_name ) ); ?>"
                                 data-postcode="<?php echo esc_attr( strtolower( (string) $postcode ) ); ?>"
@@ -3446,7 +3460,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         }
 
         $po_val   = isset( $po_numbers[ $id ] ) ? sanitize_text_field( $po_numbers[ $id ] ) : $order->get_meta( '_casafan_po_number' );
-        $xero_val = isset( $xero_invoices[ $id ] ) ? sanitize_text_field( $xero_invoices[ $id ] ) : $order->get_meta( '_xero_invoice_number' );
+        $xero_val = isset( $xero_invoices[ $id ] ) ? sanitize_text_field( $xero_invoices[ $id ] ) : wcfh_get_order_invoice_number( $order );
 
         if ( $po_val !== '' ) {
             $order->update_meta_data( '_casafan_po_number', $po_val );
