@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.33.10
+ * Version: 2.34.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.10';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1745,13 +1745,26 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
             foreach ( array( 100, 150, 280 ) as $divider ) {
                 $rule( $divider, $y, $divider, $y - $row_height, $sage );
             }
-            $rect( 65, $y - $row_height / 2 - 5, 10, 10, null, '0 0 0', 0.8 );
-            $text( (string) $item['quantity'], 125, $y - $row_height / 2 - 3, 10, true, '0 0 0', 'c' );
+            $struck = ! empty( $item['struck'] );
+            $ink    = $struck ? '0.5 0.5 0.5' : '0 0 0';
+            if ( ! $struck ) {
+                $rect( 65, $y - $row_height / 2 - 5, 10, 10, null, '0 0 0', 0.8 );
+            }
+            $text( (string) $item['quantity'], 125, $y - $row_height / 2 - 3, 10, true, $ink, 'c' );
             foreach ( $sku_lines as $index => $sku_line ) {
-                $text( $sku_line, 156, $y - 15 - $index * 12, 9 );
+                $text( $sku_line, 156, $y - 15 - $index * 12, 9, false, $ink );
+                if ( $struck ) {
+                    $rule( 156, $y - 12 - $index * 12, 156 + wcfh_pdf_text_width( $sku_line, 9, false ), $y - 12 - $index * 12, $ink, 0.8 );
+                }
             }
             foreach ( $description_lines as $index => $description_line ) {
-                $text( $description_line, 286, $y - 15 - $index * 12, 9 );
+                $text( $description_line, 286, $y - 15 - $index * 12, 9, false, $ink );
+                if ( $struck ) {
+                    $rule( 286, $y - 12 - $index * 12, 286 + wcfh_pdf_text_width( $description_line, 9, false ), $y - 12 - $index * 12, $ink, 0.8 );
+                }
+            }
+            if ( $struck ) {
+                $text( 'NOT DELIVERED', 100 + 2, $y - $row_height + 4, 5.5, true, $ink );
             }
             $y -= $row_height;
         }
@@ -1842,6 +1855,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
 
         $item_selection = isset( $posted_items[ $order_id ] ) && is_array( $posted_items[ $order_id ] ) ? $posted_items[ $order_id ] : array();
         $items = array();
+        $not_sent = array();
         $partial = false;
         foreach ( $order->get_items( 'line_item' ) as $item_id => $item ) {
             $ordered_qty = max( 1, (int) $item->get_quantity() );
@@ -1854,19 +1868,29 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
             }
             $product = $item->get_product();
             $sku = $product && $product->get_sku() ? (string) $product->get_sku() : 'NO-SKU';
-            // Deselected (back-order) lines are left off the note entirely.
-            if ( ! $include ) {
-                continue;
+            // Lines (or part-quantities) not going out stay on the note, struck through.
+            if ( $include ) {
+                $items[] = array(
+                    'quantity'    => $quantity,
+                    'sku'          => $sku,
+                    'description' => (string) $item->get_name(),
+                    'struck'       => false,
+                );
             }
-            $items[] = array(
-                'quantity'    => $quantity,
-                'sku'          => $sku,
-                'description' => (string) $item->get_name(),
-            );
+            $not_sent_qty = $include ? $ordered_qty - $quantity : $ordered_qty;
+            if ( $not_sent_qty > 0 ) {
+                $not_sent[] = array(
+                    'quantity'    => $not_sent_qty,
+                    'sku'          => $sku,
+                    'description' => (string) $item->get_name(),
+                    'struck'       => true,
+                );
+            }
         }
         if ( empty( $items ) ) {
             return new WP_Error( 'wcfh_empty_delivery_note_order', sprintf( 'Order #%s has no items selected for despatch. Tick at least one item.', $order->get_order_number() ) );
         }
+        $items = array_merge( $items, $not_sent );
         $customer_note = isset( $posted_customer_notes[ $order_id ] )
             ? trim( sanitize_textarea_field( wp_unslash( $posted_customer_notes[ $order_id ] ) ) )
             : (string) $order->get_meta( '_wcfh_dn_customer_note' );
@@ -2354,7 +2378,8 @@ function wcfh_render_dashboard_page() {
                 $parcel_weights,
                 false,
                 $delivery_notes,
-                $location_key
+                $location_key,
+                $dn_items
             );
         } elseif ( in_array( $action, array( 'create_manifest', 'email_manifest' ), true ) ) {
             $result = wcfh_process_manifest( $order_ids, isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1', $action === 'email_manifest' ? 'email' : 'create' );
@@ -2745,12 +2770,13 @@ function wcfh_render_dashboard_page() {
                                     $skus_list[]  = $sku;
                                     $item_id = (int) $item->get_id();
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line" style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" style="width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
+                                        '<label class="wcfh-dn-line" style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
                                         esc_html( $item->get_name() ),
-                                        esc_html( $sku )
+                                        esc_html( $sku ),
+                                        esc_attr( $unit_w )
                                     );
                                 }
 
@@ -3099,6 +3125,33 @@ function wcfh_render_dashboard_page() {
             if (!e.target.classList || !e.target.classList.contains('wcfh-dn-include')) return;
             const line = e.target.closest('.wcfh-dn-line');
             if (line) line.classList.toggle('wcfh-dn-off', !e.target.checked);
+        });
+
+        // Boxes and weight follow the ticked items and quantities so partial shipments only book what is going.
+        function recalcShipment(row) {
+            if (!row) return;
+            let boxes = 0, weight = 0;
+            row.querySelectorAll('.wcfh-dn-line').forEach(function(line) {
+                const cb = line.querySelector('.wcfh-dn-include');
+                const qtyEl = line.querySelector('.wcfh-dn-qty');
+                if (!cb || !qtyEl || !cb.checked) return;
+                const max = parseInt(qtyEl.getAttribute('max'), 10) || 1;
+                const qty = Math.min(max, Math.max(1, parseInt(qtyEl.value, 10) || 1));
+                boxes += qty;
+                weight += qty * (parseFloat(qtyEl.getAttribute('data-unit-weight')) || 8);
+            });
+            const boxEl = row.querySelector('.wcfh-box-input');
+            if (boxEl && boxes > 0) {
+                boxEl.value = Math.min(50, boxes);
+                const weightEl = document.getElementById(boxEl.getAttribute('data-target-weight'));
+                if (weightEl) weightEl.value = weight.toFixed(1).replace(/\.0$/, '');
+            }
+        }
+        document.addEventListener('change', function(e) {
+            if (!e.target.classList) return;
+            if (e.target.classList.contains('wcfh-dn-include') || e.target.classList.contains('wcfh-dn-qty')) {
+                recalcShipment(e.target.closest('tr'));
+            }
         });
 
         function showAjaxNotice(type, message, label) {
@@ -3567,7 +3620,7 @@ function wcfh_extract_label_from_response( $data, $raw_body ) {
 }
 
 // 7. Send Selected Orders to APC Hypaship API v3
-function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_numbers, $parcel_counts, $parcel_weights, $auto_complete, $delivery_notes = array(), $location_key = 'loc1' ) {
+function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_numbers, $parcel_counts, $parcel_weights, $auto_complete, $delivery_notes = array(), $location_key = 'loc1', $selected_items = array() ) {
     $just_booked_transient = 'wcfh_just_booked_ids_' . get_current_user_id();
     delete_transient( $just_booked_transient );
 
@@ -3631,9 +3684,17 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         $max_w     = 0;
         $max_h     = 0;
 
-        foreach ( $order->get_items() as $item ) {
+        $item_selection = isset( $selected_items[ $id ] ) && is_array( $selected_items[ $id ] ) ? $selected_items[ $id ] : array();
+        foreach ( $order->get_items() as $item_id => $item ) {
             $product   = $item->get_product();
             $qty       = max( 1, (int) $item->get_quantity() );
+            $selection = isset( $item_selection[ $item_id ] ) && is_array( $item_selection[ $item_id ] ) ? $item_selection[ $item_id ] : null;
+            if ( $selection !== null ) {
+                if ( empty( $selection['include'] ) ) {
+                    continue;
+                }
+                $qty = min( $qty, max( 1, isset( $selection['qty'] ) ? absint( $selection['qty'] ) : $qty ) );
+            }
             $total_qty += $qty;
 
             if ( $product ) {
