@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.31.1
+ * Version: 2.31.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.31.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.31.3';
 }
 
 function wcfh_get_saved_github_token() {
@@ -293,7 +293,7 @@ function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
 // WooCommerce's search matches ANY word ("Peter Lloyd" also finds every other Peter); keep only orders matching ALL words.
 function wcfh_filter_orders_by_search( $orders, $search ) {
     $terms = preg_split( '/\s+/', strtolower( ltrim( trim( $search ), '#' ) ), -1, PREG_SPLIT_NO_EMPTY );
-    if ( count( $terms ) < 2 ) {
+    if ( empty( $terms ) ) {
         return $orders;
     }
 
@@ -310,6 +310,11 @@ function wcfh_filter_orders_by_search( $orders, $search ) {
             $order->get_shipping_postcode(),
             $order->get_shipping_address_1(),
             $order->get_billing_address_1(),
+            $order->get_meta( '_apc_consignment_number' ),
+            $order->get_meta( '_apc_order_id' ),
+            $order->get_meta( '_casafan_po_number' ),
+            $order->get_meta( '_xero_invoice_number' ),
+            $order->get_meta( '_order_number' ),
         );
         foreach ( $order->get_items() as $item ) {
             $parts[] = $item->get_name();
@@ -328,6 +333,28 @@ function wcfh_filter_orders_by_search( $orders, $search ) {
     } ) );
 }
 
+// WooCommerce's built-in search ignores consignment, PO, Xero and custom order-number meta, so look those up directly.
+function wcfh_find_orders_by_reference_meta( $search ) {
+    $search = trim( ltrim( trim( $search ), '#' ) );
+    if ( $search === '' || preg_match( '/\s/', $search ) ) {
+        return array();
+    }
+    $meta_query = array( 'relation' => 'OR' );
+    foreach ( array( '_apc_consignment_number', '_apc_order_id', '_casafan_po_number', '_xero_invoice_number', '_order_number' ) as $key ) {
+        $meta_query[] = array( 'key' => $key, 'value' => $search, 'compare' => 'LIKE' );
+    }
+    $found = wc_get_orders( array(
+        'type'       => 'shop_order',
+        'status'     => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+        'limit'      => 50,
+        'orderby'    => 'date',
+        'order'      => 'DESC',
+        'meta_query' => $meta_query,
+    ) );
+
+    return is_array( $found ) ? $found : array();
+}
+
 function wcfh_get_todays_labeled_orders( $server_search = '' ) {
     $today         = current_time( 'Y-m-d' );
     $today_compact = current_time( 'Ymd' );
@@ -338,9 +365,6 @@ function wcfh_get_todays_labeled_orders( $server_search = '' ) {
         'orderby'  => 'modified',
         'order'    => 'DESC',
     );
-    if ( $server_search !== '' ) {
-        $base_query['s'] = sanitize_text_field( $server_search );
-    }
     $active_meta_query = array(
         'relation' => 'OR',
         array( 'key' => '_apc_consignment_number', 'value' => '', 'compare' => '!=' ),
@@ -2210,6 +2234,14 @@ function wcfh_render_dashboard_page() {
     }
 
     $recent_orders = wc_get_orders( $order_query );
+    if ( $server_search !== '' ) {
+        $known_ids = array_map( function( $o ) { return $o->get_id(); }, $recent_orders );
+        foreach ( wcfh_find_orders_by_reference_meta( $server_search ) as $meta_order ) {
+            if ( ! in_array( $meta_order->get_id(), $known_ids, true ) ) {
+                $recent_orders[] = $meta_order;
+            }
+        }
+    }
     $today_labeled_orders = wcfh_get_todays_labeled_orders( $server_search );
     if ( $server_search !== '' ) {
         $recent_orders        = wcfh_filter_orders_by_search( $recent_orders, $server_search );
@@ -2544,6 +2576,7 @@ function wcfh_render_dashboard_page() {
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
                         ?>
                             <tr class="wcfh-order-row"
+                                data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), $order->get_meta( '_xero_invoice_number' ) ) ) ) ) ); ?>"
                                 data-order-number="<?php echo esc_attr( strtolower( (string) $order->get_order_number() ) ); ?>"
                                 data-customer="<?php echo esc_attr( strtolower( (string) $customer_name ) ); ?>"
                                 data-postcode="<?php echo esc_attr( strtolower( (string) $postcode ) ); ?>"
@@ -2729,6 +2762,7 @@ function wcfh_render_dashboard_page() {
                 const postcode          = row.getAttribute('data-postcode') || '';
                 const compactPostcode   = postcode.replace(/\s+/g, '');
                 const skus              = row.getAttribute('data-skus') || '';
+                const refs              = row.getAttribute('data-refs') || '';
                 const fulfillmentStatus = row.getAttribute('data-fulfillment-status') || '';
                 const wcStatus          = row.getAttribute('data-wc-status') || '';
 
@@ -2737,7 +2771,8 @@ function wcfh_render_dashboard_page() {
                     customer.includes(normalizedQuery) ||
                     postcode.includes(normalizedQuery) ||
                     (compactQuery && compactPostcode.includes(compactQuery)) ||
-                    skus.includes(normalizedQuery);
+                    skus.includes(normalizedQuery) ||
+                    refs.includes(normalizedQuery);
 
                 const matchesFulfillment = (fulfillmentValue === 'all') || (fulfillmentStatus === fulfillmentValue);
                 const matchesWcStatus    = (wcStatusValue === 'all') || (wcStatus === wcStatusValue);
