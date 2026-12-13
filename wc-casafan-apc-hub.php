@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.27.10
+ * Version: 2.28.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.27.10';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.28.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -427,7 +427,7 @@ function wcfh_render_settings_page() {
                     </td>
                 </tr>
                 <tr>
-                    <th scope="row">Auto-complete Orders After APC Label</th>
+                    <th scope="row">Auto-complete Orders When Delivery Notes Are Emailed</th>
                     <td>
                         <label><input type="radio" name="wcfh_auto_complete_orders" value="yes" <?php checked( get_option( 'wcfh_auto_complete_orders', 'no' ), 'yes' ); ?> /> Yes</label>
                         <label style="margin-left: 12px;"><input type="radio" name="wcfh_auto_complete_orders" value="no" <?php checked( get_option( 'wcfh_auto_complete_orders', 'no' ), 'no' ); ?> /> No</label>
@@ -1613,7 +1613,7 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
     return $pdf;
 }
 
-function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instructions, $posted_po, $posted_xero, $target, $send_email, $posted_customer_notes = array() ) {
+function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instructions, $posted_po, $posted_xero, $target, $send_email, $posted_customer_notes = array(), $auto_complete = false ) {
     if ( ! in_array( $target, array( 'loc1', 'loc2' ), true ) ) {
         return new WP_Error( 'wcfh_invalid_delivery_note_target', 'Select a valid APC despatch destination.' );
     }
@@ -1625,6 +1625,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
 
     $notes = array();
     $orders = array();
+    $partial_flags = array();
     foreach ( array_values( array_unique( array_filter( array_map( 'absint', (array) $order_ids ) ) ) ) as $order_id ) {
         $order = wc_get_order( $order_id );
         if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
@@ -1721,6 +1722,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
             'partial'      => $partial,
         );
         $orders[] = $order;
+        $partial_flags[ $order_id ] = $partial;
     }
     if ( empty( $notes ) ) {
         return new WP_Error( 'wcfh_no_delivery_note_orders', 'Select at least one order for delivery notes.' );
@@ -1770,12 +1772,36 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
     }
 
     $metadata_failures = array();
+    $completed_orders  = array();
+    $kept_open_orders  = array();
     foreach ( $orders as $order ) {
         $order->update_meta_data( '_wcfh_dn_sent_to', $location['key'] );
         $saved_note = (string) $order->get_meta( '_wcfh_dn_customer_note' );
         $order->add_order_note( sprintf( 'Delivery note / picking slip PDF emailed to %s (%s)%s.%s', $location['name'], implode( ', ', $recipients ), ! empty( $cc_emails ) ? ', cc ' . implode( ', ', $cc_emails ) : '', $saved_note !== '' ? ' Note to customer on delivery note: ' . $saved_note : '' ) );
         if ( ! $order->save() ) {
             $metadata_failures[] = '#' . $order->get_order_number();
+        }
+
+        // Auto-complete only full shipments; partial shipments stay open for the remainder.
+        if ( $auto_complete && $order->get_status() !== 'completed' ) {
+            if ( ! empty( $partial_flags[ $order->get_id() ] ) ) {
+                $kept_open_orders[] = '#' . $order->get_order_number();
+                continue;
+            }
+            $tracking_ref = (string) ( $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ) );
+            if ( $tracking_ref !== '' ) {
+                $postcode = $order->get_shipping_postcode() ?: $order->get_billing_postcode();
+                $tracking_url = sprintf( 'https://apc-overnight.com/receiving-a-parcel/tracking?track=%s&postcode=%s', rawurlencode( $tracking_ref ), rawurlencode( preg_replace( '/\s+/', '', (string) $postcode ) ) );
+                $parcels = max( 1, absint( $order->get_meta( '_apc_parcel_count' ) ) );
+                $order->add_order_note( sprintf(
+                    'Your order has been dispatched via APC Overnight (%d parcel(s)). Consignment Number: %s — Track your parcel here: %s',
+                    $parcels,
+                    $tracking_ref,
+                    $tracking_url
+                ), 1 );
+            }
+            $order->update_status( 'completed', 'Auto-completed after delivery note was sent.' );
+            $completed_orders[] = '#' . $order->get_order_number();
         }
     }
     $message = sprintf(
@@ -1785,6 +1811,12 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
         implode( ', ', $recipients ),
         ! empty( $cc_emails ) ? ', copied to ' . implode( ', ', $cc_emails ) : ''
     );
+    if ( ! empty( $completed_orders ) ) {
+        $message .= ' Marked completed (tracking sent to customer where an APC consignment exists): ' . implode( ', ', $completed_orders ) . '.';
+    }
+    if ( ! empty( $kept_open_orders ) ) {
+        $message .= ' Partial shipment, left open (not auto-completed): ' . implode( ', ', $kept_open_orders ) . '.';
+    }
     if ( ! empty( $metadata_failures ) ) {
         $message .= ' Email was sent, but delivery-note metadata could not be saved for: ' . implode( ', ', $metadata_failures ) . '.';
     }
@@ -1869,8 +1901,6 @@ function wcfh_render_dashboard_page() {
         } elseif ( $action === 'send_casafan_po' ) {
             $notice_message = wcfh_send_casafan_po_email( $order_ids, $xero_invoices );
         } elseif ( $action === 'create_apc' ) {
-            $auto_complete = ( isset( $_POST['auto_complete'] ) ? sanitize_key( $_POST['auto_complete'] ) : get_option( 'wcfh_auto_complete_orders', 'no' ) ) === 'yes';
-            update_option( 'wcfh_auto_complete_orders', $auto_complete ? 'yes' : 'no' );
             $location_key = isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1';
             $notice_message = wcfh_create_apc_hypaship_labels(
                 $order_ids,
@@ -1878,7 +1908,7 @@ function wcfh_render_dashboard_page() {
                 $po_numbers,
                 $parcel_counts,
                 $parcel_weights,
-                $auto_complete,
+                false,
                 $delivery_notes,
                 $location_key
             );
@@ -1887,9 +1917,13 @@ function wcfh_render_dashboard_page() {
             $notice_type    = 'error';
         } elseif ( in_array( $action, array( 'email_delivery_notes', 'download_delivery_notes' ), true ) ) {
             $target = isset( $_POST['wcfh_despatch_target'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_despatch_target'] ) ) : '';
+            $auto_complete = ( isset( $_POST['auto_complete'] ) ? sanitize_key( $_POST['auto_complete'] ) : get_option( 'wcfh_auto_complete_orders', 'no' ) ) === 'yes';
+            if ( isset( $_POST['auto_complete'] ) ) {
+                update_option( 'wcfh_auto_complete_orders', $auto_complete ? 'yes' : 'no' );
+            }
             $result = $action === 'download_delivery_notes'
                 ? new WP_Error( 'wcfh_dn_download_late', 'The delivery note PDF could not be streamed. Please try again.' )
-                : wcfh_prepare_delivery_notes( $order_ids, $dn_items, $delivery_notes, $po_numbers, $xero_invoices, $target, true, isset( $_POST['dn_customer_note'] ) ? (array) $_POST['dn_customer_note'] : array() );
+                : wcfh_prepare_delivery_notes( $order_ids, $dn_items, $delivery_notes, $po_numbers, $xero_invoices, $target, true, isset( $_POST['dn_customer_note'] ) ? (array) $_POST['dn_customer_note'] : array(), $auto_complete );
             if ( is_wp_error( $result ) ) {
                 $notice_message = $result->get_error_message();
                 $notice_type    = 'error';
@@ -2073,12 +2107,6 @@ function wcfh_render_dashboard_page() {
                             🖨️ Preview/Print Labels
                         </button>
                     </div>
-                    <div style="font-size:12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                        <span>Auto-complete order &amp; email tracking to customer when label is created:</span>
-                        <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="yes" <?php checked( $auto_complete_pref, 'yes' ); ?>> Yes</label>
-                        <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="no" <?php checked( $auto_complete_pref, 'no' ); ?>> No</label>
-                        <span id="wcfh-auto-complete-saved" style="font-size:11px; color:#1e7e34; margin-left:6px;"></span>
-                    </div>
                 </div>
 
                 <div class="wcfh-panel">
@@ -2104,6 +2132,12 @@ function wcfh_render_dashboard_page() {
                         <button type="submit" name="wcfh_action" value="download_delivery_notes" class="button" formtarget="_blank">
                             🖨️ Preview/Print Delivery Notes
                         </button>
+                    </div>
+                    <div style="font-size:12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                        <span>Auto-complete full shipments &amp; email tracking to customer when delivery notes are emailed (partial shipments stay open):</span>
+                        <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="yes" <?php checked( $auto_complete_pref, 'yes' ); ?>> Yes</label>
+                        <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="no" <?php checked( $auto_complete_pref, 'no' ); ?>> No</label>
+                        <span id="wcfh-auto-complete-saved" style="font-size:11px; color:#1e7e34; margin-left:6px;"></span>
                     </div>
                 </div>
             </div>
