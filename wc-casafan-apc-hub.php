@@ -2501,7 +2501,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 60px;">Boxes</th>
                         <th style="width: 75px;">Total kg</th>
                         <th style="width: 150px;">Fulfillment Status</th>
-                        <th style="width: 185px;">Status / Label</th>
+                        <th style="width: 185px;">Details/Actions</th>
                     </tr>
                 </thead>
                 <tbody>
