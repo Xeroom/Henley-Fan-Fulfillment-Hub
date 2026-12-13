@@ -2111,7 +2111,7 @@ function wcfh_render_dashboard_page() {
             <!-- Shared despatch email options (used by the APC Labels and Delivery Notes emails) -->
             <div class="wcfh-despatch-strip">
                 <strong>Covering email note:</strong>
-                <textarea name="wcfh_special_comments" rows="2" cols="50" placeholder="Special comments for despatch (added to the covering email)" aria-label="Special comments for the despatch email"></textarea>
+                <textarea name="wcfh_special_comments" rows="2" style="flex:1 1 480px;min-width:300px;max-width:100%;" placeholder="Special comments for despatch (added to the covering email)" aria-label="Special comments for the despatch email"></textarea>
                 <?php $cc_preview = wcfh_sanitize_email_list( get_option( 'wcfh_despatch_cc_emails', '' ) ); ?>
                 <span style="font-size:12px;color:#50575e;"><?php echo $cc_preview !== '' ? 'Copied to: ' . esc_html( $cc_preview ) : 'No copy addresses set (see Settings).'; ?></span>
             </div>
