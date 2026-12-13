@@ -2606,7 +2606,7 @@ function wcfh_render_dashboard_page() {
                                     $skus_list[]  = $sku;
                                     $item_id = (int) $item->get_id();
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line" style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" style="width:60px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
+                                        '<label class="wcfh-dn-line" style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" style="width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
@@ -2649,10 +2649,12 @@ function wcfh_render_dashboard_page() {
                                     <span style="color: #555;"><?php echo esc_html( $postcode ); ?></span>
                                 </td>
                                 <td>
-                                    <?php echo implode( '<br>', $items_html ); ?>
                                     <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
+                                    <div style="display:flex;align-items:flex-start;gap:8px;justify-content:space-between;">
+                                    <div><?php echo implode( '<br>', $items_html ); ?></div>
+                                    <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" style="margin-top:2px;flex:none;" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
+                                    </div>
                                     <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]" class="wcfh-dn-note-field" style="display:none;"><?php echo esc_textarea( $saved_dn_note ); ?></textarea>
-                                    <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" style="margin-top:4px;" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
                                     <div class="wcfh-dn-note-display" style="<?php echo $saved_dn_note === '' ? 'display:none;' : ''; ?>background:#fff6d6;border-left:4px solid #e0a800;padding:6px 10px;margin-top:6px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span><?php echo esc_html( $saved_dn_note ); ?></span></div>
                                 </td>
                                 <td>
