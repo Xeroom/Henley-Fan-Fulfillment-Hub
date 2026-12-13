@@ -1983,7 +1983,7 @@ function wcfh_render_dashboard_page() {
             Henley Fan Fulfillment Hub
             <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_force_hub_update' ), 'wcfh_check_install_hub_update' ) ); ?>" class="page-title-action">🔄 Check &amp; Install Hub Update (v<?php echo esc_html( wcfh_get_installed_plugin_version() ); ?>)</a>
         </h1>
-        <p><strong>How to use:</strong> Select orders below, then use the panels to send POs to <code><?php echo esc_html( $casafan_email ); ?></code>, create and email APC labels, or send delivery notes to Despatch locations.</p>
+        <p><strong>How to use:</strong> Select orders below, then use the panels to send POs to Casafan, create and email APC labels, or send delivery notes to Despatch locations.</p>
 
         <?php if ( ! empty( $notice_message ) ) : ?>
             <div class="notice notice-<?php echo esc_attr( $notice_type ); ?> is-dismissible">
