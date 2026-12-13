@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.33.7
+ * Version: 2.33.8
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.7';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.33.8';
 }
 
 function wcfh_get_saved_github_token() {
@@ -333,6 +333,14 @@ function wcfh_filter_orders_by_search( $orders, $search ) {
         }
         return true;
     } ) );
+}
+
+// APC only allows a-z, 0-9, spaces and "-" in text fields, so strip accents and replace anything else with a space.
+function wcfh_apc_clean_text( $value, $max = 0 ) {
+    $value = remove_accents( (string) $value );
+    $value = trim( preg_replace( '/\s+/', ' ', preg_replace( '/[^A-Za-z0-9 \-]+/', ' ', $value ) ) );
+
+    return $max > 0 ? trim( substr( $value, 0, $max ) ) : $value;
 }
 
 // APC rejects a blank phone: try the shipping phone, then billing, then the office number.
@@ -3651,7 +3659,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 'Length'    => $length,
                 'Width'     => $width,
                 'Height'    => $height,
-                'Reference' => $apc_reference,
+                'Reference' => wcfh_apc_clean_text( $apc_reference, 35 ),
             );
         }
 
@@ -3667,26 +3675,26 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         $apc_order = array(
             'CollectionDate' => date( 'd/m/Y' ),
             'ServiceCode'    => $service,
-            'Reference'      => $apc_reference,
+            'Reference'      => wcfh_apc_clean_text( $apc_reference, 35 ),
             'Delivery'       => array(
-                'CompanyName'  => mb_substr( $company_name, 0, 34 ),
-                'AddressLine1' => mb_substr( $address_1, 0, 63 ),
-                'AddressLine2' => mb_substr( $address_2, 0, 63 ),
-                'City'         => mb_substr( $city, 0, 31 ),
-                'County'       => mb_substr( $county ?: $city, 0, 31 ),
+                'CompanyName'  => wcfh_apc_clean_text( $company_name, 34 ),
+                'AddressLine1' => wcfh_apc_clean_text( $address_1, 63 ),
+                'AddressLine2' => wcfh_apc_clean_text( $address_2, 63 ),
+                'City'         => wcfh_apc_clean_text( $city, 31 ),
+                'County'       => wcfh_apc_clean_text( $county ?: $city, 31 ),
                 'PostalCode'   => $postcode,
                 'CountryCode'  => $country,
-                'Instructions' => mb_substr( $instructions, 0, 100 ),
+                'Instructions' => wcfh_apc_clean_text( $instructions, 100 ),
                 'Contact'      => array(
-                    'PersonName'  => mb_substr( $person_name, 0, 34 ),
-                    'PhoneNumber' => wcfh_get_apc_contact_phone( $order ),
+                    'PersonName'  => wcfh_apc_clean_text( $person_name, 34 ),
+                    'PhoneNumber' => wcfh_apc_clean_text( wcfh_get_apc_contact_phone( $order ), 20 ),
                     'Email'       => $order->get_billing_email(),
                 ),
             ),
             'ShipmentDetails' => array(
                 'NumberOfPieces'     => $num_pieces,
                 'TotalWeight'        => round( $total_weight, 2 ),
-                'ProductDescription' => mb_substr( $prod_desc, 0, 50 ),
+                'ProductDescription' => wcfh_apc_clean_text( $prod_desc, 50 ),
                 'Items'              => array(
                     'Item' => $items_array,
                 ),
@@ -3696,14 +3704,14 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         if ( $location['key'] === 'loc2' && isset( $location['collection']['address1'], $location['collection']['postcode'] ) && $location['collection']['address1'] !== '' && $location['collection']['postcode'] !== '' ) {
             $collection = $location['collection'];
             $apc_order['Collection'] = array(
-                'CompanyName'  => mb_substr( $collection['company'], 0, 34 ),
-                'AddressLine1' => mb_substr( $collection['address1'], 0, 63 ),
-                'City'         => mb_substr( $collection['city'], 0, 31 ),
+                'CompanyName'  => wcfh_apc_clean_text( $collection['company'], 34 ),
+                'AddressLine1' => wcfh_apc_clean_text( $collection['address1'], 63 ),
+                'City'         => wcfh_apc_clean_text( $collection['city'], 31 ),
                 'PostalCode'   => $collection['postcode'],
                 'CountryCode'  => 'GB',
                 'Contact'      => array(
-                    'PersonName'  => mb_substr( $collection['company'], 0, 34 ),
-                    'PhoneNumber' => $collection['phone'],
+                    'PersonName'  => wcfh_apc_clean_text( $collection['company'], 34 ),
+                    'PhoneNumber' => wcfh_apc_clean_text( $collection['phone'], 20 ),
                 ),
             );
         }
