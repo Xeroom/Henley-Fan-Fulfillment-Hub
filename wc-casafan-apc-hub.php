@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.31.4
+ * Version: 2.31.5
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.31.4';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.31.5';
 }
 
 function wcfh_get_saved_github_token() {
@@ -343,6 +343,12 @@ function wcfh_find_orders_by_reference_meta( $search ) {
     foreach ( array( '_apc_consignment_number', '_apc_order_id', '_casafan_po_number', '_xero_invoice_number', '_order_number' ) as $key ) {
         $meta_query[] = array( 'key' => $key, 'value' => $search, 'compare' => 'LIKE' );
     }
+    if ( ctype_digit( $search ) ) {
+        $by_id = wc_get_order( absint( $search ) );
+        if ( $by_id && ! is_a( $by_id, 'WC_Order_Refund' ) ) {
+            $direct = array( $by_id );
+        }
+    }
     $found = wc_get_orders( array(
         'type'       => 'shop_order',
         'status'     => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
@@ -352,7 +358,9 @@ function wcfh_find_orders_by_reference_meta( $search ) {
         'meta_query' => $meta_query,
     ) );
 
-    return is_array( $found ) ? $found : array();
+    $found = is_array( $found ) ? $found : array();
+
+    return isset( $direct ) ? array_merge( $direct, $found ) : $found;
 }
 
 function wcfh_get_todays_labeled_orders( $server_search = '' ) {
@@ -2248,7 +2256,17 @@ function wcfh_render_dashboard_page() {
         $today_labeled_orders = wcfh_filter_orders_by_search( $today_labeled_orders, $server_search );
     }
     $today_labels_count   = count( $today_labeled_orders );
-    if ( $current_view === 'today_labels' ) {
+    if ( $server_search !== '' ) {
+        // A search looks across every view so matches are never hidden by the Processing / Today tabs.
+        $orders   = array();
+        $seen_ids = array();
+        foreach ( array_merge( $recent_orders, $today_labeled_orders ) as $found_order ) {
+            if ( is_object( $found_order ) && ! is_a( $found_order, 'WC_Order_Refund' ) && ! isset( $seen_ids[ $found_order->get_id() ] ) ) {
+                $seen_ids[ $found_order->get_id() ] = true;
+                $orders[] = $found_order;
+            }
+        }
+    } elseif ( $current_view === 'today_labels' ) {
         $orders = $today_labeled_orders;
     } elseif ( $current_view === 'all' ) {
         $orders = $recent_orders;
