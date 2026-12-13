@@ -1457,6 +1457,19 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
         }
         $y -= $banner_height + 14;
 
+        if ( ! empty( $note['customer_note'] ) ) {
+            $note_lines  = $wrap( $note['customer_note'], 95 );
+            $note_height = 24 + count( $note_lines ) * 12;
+            $rect( 40, $y - $note_height, 515, $note_height, '1 0.965 0.85', $gold, 1 );
+            $text( 'NOTE TO CUSTOMER:', 50, $y - 16, 10, true, $green );
+            $line_y = $y - 30;
+            foreach ( $note_lines as $note_line ) {
+                $text( $note_line, 50, $line_y, 9.5 );
+                $line_y -= 12;
+            }
+            $y -= $note_height + 14;
+        }
+
         // Picking table
         $table_header();
         foreach ( $note['items'] as $item ) {
@@ -1547,7 +1560,7 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
     return $pdf;
 }
 
-function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instructions, $posted_po, $posted_xero, $target, $send_email ) {
+function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instructions, $posted_po, $posted_xero, $target, $send_email, $posted_customer_notes = array() ) {
     if ( ! in_array( $target, array( 'loc1', 'loc2' ), true ) ) {
         return new WP_Error( 'wcfh_invalid_delivery_note_target', 'Select a valid APC despatch destination.' );
     }
@@ -1579,14 +1592,25 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
             }
             $product = $item->get_product();
             $sku = $product && $product->get_sku() ? (string) $product->get_sku() : 'NO-SKU';
+            // Deselected (back-order) lines are left off the note entirely.
+            if ( ! $include ) {
+                continue;
+            }
             $items[] = array(
-                'quantity'    => $include ? $quantity : 0,
+                'quantity'    => $quantity,
                 'sku'          => $sku,
-                'description' => $include ? (string) $item->get_name() : '[NOT INCLUDED] ' . (string) $item->get_name(),
+                'description' => (string) $item->get_name(),
             );
         }
         if ( empty( $items ) ) {
-            return new WP_Error( 'wcfh_empty_delivery_note_order', sprintf( 'Order #%s has no product line items.', $order->get_order_number() ) );
+            return new WP_Error( 'wcfh_empty_delivery_note_order', sprintf( 'Order #%s has no items selected for despatch. Tick at least one item.', $order->get_order_number() ) );
+        }
+        $customer_note = isset( $posted_customer_notes[ $order_id ] )
+            ? trim( sanitize_textarea_field( wp_unslash( $posted_customer_notes[ $order_id ] ) ) )
+            : (string) $order->get_meta( '_wcfh_dn_customer_note' );
+        if ( isset( $posted_customer_notes[ $order_id ] ) && $customer_note !== (string) $order->get_meta( '_wcfh_dn_customer_note' ) ) {
+            $order->update_meta_data( '_wcfh_dn_customer_note', $customer_note );
+            $order->save();
         }
 
         $get_address_value = function( $method ) use ( $order ) {
@@ -1639,6 +1663,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
             'address'      => $address,
             'phone'        => $phone,
             'instructions' => $instructions,
+            'customer_note' => $customer_note,
             'items'        => $items,
             'partial'      => $partial,
         );
@@ -1694,7 +1719,8 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
     $metadata_failures = array();
     foreach ( $orders as $order ) {
         $order->update_meta_data( '_wcfh_dn_sent_to', $location['key'] );
-        $order->add_order_note( sprintf( 'Delivery note / picking slip PDF emailed to %s (%s)%s.', $location['name'], implode( ', ', $recipients ), ! empty( $cc_emails ) ? ', cc ' . implode( ', ', $cc_emails ) : '' ) );
+        $saved_note = (string) $order->get_meta( '_wcfh_dn_customer_note' );
+        $order->add_order_note( sprintf( 'Delivery note / picking slip PDF emailed to %s (%s)%s.%s', $location['name'], implode( ', ', $recipients ), ! empty( $cc_emails ) ? ', cc ' . implode( ', ', $cc_emails ) : '', $saved_note !== '' ? ' Note to customer on delivery note: ' . $saved_note : '' ) );
         if ( ! $order->save() ) {
             $metadata_failures[] = '#' . $order->get_order_number();
         }
@@ -1742,7 +1768,8 @@ function wcfh_maybe_download_delivery_notes() {
         isset( $_POST['po_number'] ) ? (array) $_POST['po_number'] : array(),
         isset( $_POST['xero_invoice'] ) ? (array) $_POST['xero_invoice'] : array(),
         $target,
-        false
+        false,
+        isset( $_POST['dn_customer_note'] ) ? (array) $_POST['dn_customer_note'] : array()
     );
     if ( is_wp_error( $result ) ) {
         wp_die( esc_html( $result->get_error_message() ), '', array( 'back_link' => true ) );
@@ -1809,7 +1836,7 @@ function wcfh_render_dashboard_page() {
             $target = isset( $_POST['wcfh_despatch_target'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_despatch_target'] ) ) : '';
             $result = $action === 'download_delivery_notes'
                 ? new WP_Error( 'wcfh_dn_download_late', 'The delivery note PDF could not be streamed. Please try again.' )
-                : wcfh_prepare_delivery_notes( $order_ids, $dn_items, $delivery_notes, $po_numbers, $xero_invoices, $target, true );
+                : wcfh_prepare_delivery_notes( $order_ids, $dn_items, $delivery_notes, $po_numbers, $xero_invoices, $target, true, isset( $_POST['dn_customer_note'] ) ? (array) $_POST['dn_customer_note'] : array() );
             if ( is_wp_error( $result ) ) {
                 $notice_message = $result->get_error_message();
                 $notice_type    = 'error';
@@ -1941,6 +1968,12 @@ function wcfh_render_dashboard_page() {
                 .wcfh-panel h2 { margin:0 0 4px; font-size:15px; }
                 .wcfh-panel p.wcfh-panel-desc { margin:0 0 10px; color:#50575e; font-size:12px; }
                 .wcfh-panel .wcfh-panel-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px; }
+                .wcfh-dest-group { display:inline-flex; gap:6px; }
+                .wcfh-dest input { position:absolute; opacity:0; pointer-events:none; }
+                .wcfh-dest span { display:inline-block; padding:6px 14px; border:1px solid #8c8f94; border-radius:4px; background:#fff; cursor:pointer; font-weight:500; }
+                .wcfh-dest input:checked + span { background:#0d4a2a; border-color:#0d4a2a; color:#fff; }
+                .wcfh-dest input:focus-visible + span { outline:2px solid #2271b1; outline-offset:2px; }
+                .wcfh-dn-line.wcfh-dn-off { opacity:.5; text-decoration:line-through; }
                 .wcfh-despatch-strip { background:#fffbe6; border:1px solid #e0a800; border-radius:4px; padding:10px 14px; margin:0 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
             </style>
             <div class="wcfh-panels">
@@ -1999,13 +2032,16 @@ function wcfh_render_dashboard_page() {
             <!-- Shared despatch email options (used by the APC Labels and Delivery Notes emails) -->
             <div class="wcfh-despatch-strip">
                 <strong>Despatch email:</strong>
-                <select name="wcfh_despatch_target" aria-label="Despatch email destination">
-                    <?php foreach ( array( 'loc1', 'loc2' ) as $location_key ) :
+<span class="wcfh-dest-group" role="radiogroup" aria-label="Despatch email destination">
+                    <?php foreach ( array( 'loc1', 'loc2' ) as $index => $location_key ) :
                         $location = wcfh_get_apc_location_config( $location_key );
                     ?>
-                        <option value="<?php echo esc_attr( $location['key'] ); ?>"><?php echo esc_html( 'Send to ' . $location['name'] ); ?></option>
+                        <label class="wcfh-dest">
+                            <input type="radio" name="wcfh_despatch_target" value="<?php echo esc_attr( $location['key'] ); ?>" <?php checked( $index, 0 ); ?>>
+                            <span>📍 <?php echo esc_html( $location['name'] ); ?></span>
+                        </label>
                     <?php endforeach; ?>
-                </select>
+                </span>
                 <textarea name="wcfh_special_comments" rows="2" cols="50" placeholder="Special comments for despatch (added to the covering email)" aria-label="Special comments for the despatch email"></textarea>
                 <?php $cc_preview = wcfh_sanitize_email_list( get_option( 'wcfh_despatch_cc_emails', '' ) ); ?>
                 <span style="font-size:12px;color:#50575e;"><?php echo $cc_preview !== '' ? 'Copied to: ' . esc_html( $cc_preview ) : 'No copy addresses set (see Settings).'; ?></span>
@@ -2061,7 +2097,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 75px;">Order #</th>
                         <th style="width: 110px;">Date</th>
                         <th style="width: 150px;">Customer &amp; Postcode</th>
-                        <th>Items &amp; SKUs</th>
+                        <th>Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 185px;">Label Instructions</th>
                         <th style="width: 100px;">Casafan PO</th>
                         <th style="width: 95px;">Xero Inv #</th>
@@ -2121,7 +2157,7 @@ function wcfh_render_dashboard_page() {
                                     $skus_list[]  = $sku;
                                     $item_id = (int) $item->get_id();
                                     $items_html[] = sprintf(
-                                        '<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" style="width:60px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
+                                        '<label class="wcfh-dn-line" style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" style="width:60px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
@@ -2168,7 +2204,13 @@ function wcfh_render_dashboard_page() {
                                     <strong><?php echo esc_html( $customer_name ); ?></strong><br>
                                     <span style="color: #555;"><?php echo esc_html( $postcode ); ?></span>
                                 </td>
-                                <td><?php echo implode( '<br>', $items_html ); ?></td>
+                                <td>
+                                    <?php echo implode( '<br>', $items_html ); ?>
+                                    <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]"
+                                              rows="2"
+                                              placeholder="Note to customer (printed on the delivery note and saved to the order)"
+                                              style="width: 100%; margin-top: 6px; font-size: 12px; background:#fffbe6;"><?php echo esc_textarea( (string) $order->get_meta( '_wcfh_dn_customer_note' ) ); ?></textarea>
+                                </td>
                                 <td>
                                     <textarea name="delivery_instructions[<?php echo esc_attr( $order_id ); ?>]"
                                               rows="2"
@@ -2454,6 +2496,12 @@ function wcfh_render_dashboard_page() {
             });
         });
 
+        document.addEventListener('change', function(e) {
+            if (!e.target.classList || !e.target.classList.contains('wcfh-dn-include')) return;
+            const line = e.target.closest('.wcfh-dn-line');
+            if (line) line.classList.toggle('wcfh-dn-off', !e.target.checked);
+        });
+
         function showAjaxNotice(type, message, label) {
             if (!ajaxNoticesEl) return;
             ajaxNoticesEl.innerHTML = '';
@@ -2518,8 +2566,8 @@ function wcfh_render_dashboard_page() {
                     return;
                 }
 
-                const targetSelect = mainForm.querySelector('select[name="wcfh_despatch_target"]');
-                const targetLocation = targetSelect ? targetSelect.value : 'loc1';
+                const targetRadio = mainForm.querySelector('input[name="wcfh_despatch_target"]:checked');
+                const targetLocation = targetRadio ? targetRadio.value : 'loc1';
                 const originalText = emailLabelsBtn.textContent;
                 emailLabelsBtn.disabled = true;
                 emailLabelsBtn.textContent = 'Preparing labels...';
