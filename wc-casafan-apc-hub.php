@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.8
+ * Version: 2.34.9
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.8';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.9';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2337,6 +2337,27 @@ function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
         : sprintf( 'APC manifest %s created for %d consignment(s). Preview Manifest and Email Manifest will now use this manifest.', $ref, count( $data['rows'] ) );
 }
 
+// Clears the pinned "labelled today" list for the current user; orders labelled afterwards pin again.
+add_action( 'admin_init', 'wcfh_maybe_clear_pinned' );
+function wcfh_maybe_clear_pinned() {
+    if ( ! isset( $_GET['page'], $_GET['wcfh_clear_pinned'] ) || sanitize_key( wp_unslash( $_GET['page'] ) ) !== 'wc-casafan-apc-hub' ) {
+        return;
+    }
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! class_exists( 'WooCommerce' ) ) {
+        wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
+    }
+    check_admin_referer( 'wcfh_clear_pinned' );
+    $ids = array();
+    foreach ( wcfh_get_todays_labeled_orders( '' ) as $o ) {
+        if ( is_object( $o ) && ! is_a( $o, 'WC_Order_Refund' ) ) {
+            $ids[] = $o->get_id();
+        }
+    }
+    update_user_meta( get_current_user_id(), 'wcfh_pinned_cleared', array( 'date' => current_time( 'Y-m-d' ), 'ids' => $ids ) );
+    wp_safe_redirect( remove_query_arg( array( 'wcfh_clear_pinned', '_wpnonce' ) ) );
+    exit;
+}
+
 add_action( 'admin_init', 'wcfh_maybe_preview_manifest', 5 );
 function wcfh_maybe_preview_manifest() {
     if ( ! isset( $_POST['wcfh_action'] ) || $_POST['wcfh_action'] !== 'preview_manifest' ) {
@@ -2535,8 +2556,10 @@ function wcfh_render_dashboard_page() {
 
     // Orders labelled today are pinned to the top of every view/search and highlighted.
     $pinned_orders = array();
+    $cleared       = get_user_meta( get_current_user_id(), 'wcfh_pinned_cleared', true );
+    $cleared_ids   = ( is_array( $cleared ) && ( $cleared['date'] ?? '' ) === current_time( 'Y-m-d' ) ) ? array_map( 'absint', (array) ( $cleared['ids'] ?? array() ) ) : array();
     foreach ( wcfh_get_todays_labeled_orders( '' ) as $pin_order ) {
-        if ( is_object( $pin_order ) && ! is_a( $pin_order, 'WC_Order_Refund' ) ) {
+        if ( is_object( $pin_order ) && ! is_a( $pin_order, 'WC_Order_Refund' ) && ! in_array( $pin_order->get_id(), $cleared_ids, true ) ) {
             $pinned_orders[ $pin_order->get_id() ] = $pin_order;
         }
     }
@@ -2755,6 +2778,13 @@ function wcfh_render_dashboard_page() {
                 </div>
             </div>
 
+            <?php if ( ! empty( $pinned_ids ) ) : ?>
+                <p style="margin:0 0 8px;">
+                    <span style="display:inline-block;width:12px;height:12px;background:#c8e8d2;border-left:4px solid #1e8e3e;vertical-align:middle;"></span>
+                    <strong><?php echo esc_html( count( $pinned_ids ) ); ?></strong> order(s) labelled today are pinned to the top.
+                    <a class="button button-small" href="<?php echo esc_url( wp_nonce_url( add_query_arg( 'wcfh_clear_pinned', '1', $view_page_url ), 'wcfh_clear_pinned' ) ); ?>">Clear today's list</a>
+                </p>
+            <?php endif; ?>
             <div style="overflow-x:auto;">
             <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1700px;">
                 <thead>
