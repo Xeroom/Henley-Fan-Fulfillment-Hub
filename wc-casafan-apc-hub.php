@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.9
+ * Version: 2.34.10
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.9';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.10';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2337,6 +2337,38 @@ function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
         : sprintf( 'APC manifest %s created for %d consignment(s). Preview Manifest and Email Manifest will now use this manifest.', $ref, count( $data['rows'] ) );
 }
 
+function wcfh_get_manual_pinned_ids() {
+    $manual = get_user_meta( get_current_user_id(), 'wcfh_pinned_manual', true );
+    return ( is_array( $manual ) && ( $manual['date'] ?? '' ) === current_time( 'Y-m-d' ) ) ? array_map( 'absint', (array) ( $manual['ids'] ?? array() ) ) : array();
+}
+
+// Adds orders (by ID or order number, comma separated) to today's pinned list for the current user.
+add_action( 'admin_init', 'wcfh_maybe_pin_add' );
+function wcfh_maybe_pin_add() {
+    if ( ! isset( $_GET['page'], $_GET['wcfh_pin_add'] ) || sanitize_key( wp_unslash( $_GET['page'] ) ) !== 'wc-casafan-apc-hub' ) {
+        return;
+    }
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! class_exists( 'WooCommerce' ) ) {
+        wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
+    }
+    check_admin_referer( 'wcfh_pin_add' );
+    $ids = wcfh_get_manual_pinned_ids();
+    foreach ( preg_split( '/[\s,]+/', sanitize_text_field( wp_unslash( $_GET['wcfh_pin_add'] ) ), -1, PREG_SPLIT_NO_EMPTY ) as $ref ) {
+        $ref   = ltrim( $ref, '#' );
+        $order = ctype_digit( $ref ) ? wc_get_order( absint( $ref ) ) : null;
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            $matches = wc_get_orders( array( 'limit' => 1, 'meta_key' => '_order_number', 'meta_value' => $ref ) );
+            $order   = ! empty( $matches ) ? $matches[0] : null;
+        }
+        if ( $order && ! is_a( $order, 'WC_Order_Refund' ) ) {
+            $ids[] = $order->get_id();
+        }
+    }
+    update_user_meta( get_current_user_id(), 'wcfh_pinned_manual', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( array_unique( $ids ) ) ) );
+    wp_safe_redirect( remove_query_arg( array( 'wcfh_pin_add', '_wpnonce' ) ) );
+    exit;
+}
+
 // Clears the pinned "labelled today" list for the current user; orders labelled afterwards pin again.
 add_action( 'admin_init', 'wcfh_maybe_clear_pinned' );
 function wcfh_maybe_clear_pinned() {
@@ -2353,6 +2385,7 @@ function wcfh_maybe_clear_pinned() {
             $ids[] = $o->get_id();
         }
     }
+    delete_user_meta( get_current_user_id(), 'wcfh_pinned_manual' );
     update_user_meta( get_current_user_id(), 'wcfh_pinned_cleared', array( 'date' => current_time( 'Y-m-d' ), 'ids' => $ids ) );
     wp_safe_redirect( remove_query_arg( array( 'wcfh_clear_pinned', '_wpnonce' ) ) );
     exit;
@@ -2561,6 +2594,12 @@ function wcfh_render_dashboard_page() {
     foreach ( wcfh_get_todays_labeled_orders( '' ) as $pin_order ) {
         if ( is_object( $pin_order ) && ! is_a( $pin_order, 'WC_Order_Refund' ) && ! in_array( $pin_order->get_id(), $cleared_ids, true ) ) {
             $pinned_orders[ $pin_order->get_id() ] = $pin_order;
+        }
+    }
+    foreach ( wcfh_get_manual_pinned_ids() as $manual_id ) {
+        $manual_order = isset( $pinned_orders[ $manual_id ] ) ? null : wc_get_order( $manual_id );
+        if ( $manual_order && ! is_a( $manual_order, 'WC_Order_Refund' ) ) {
+            $pinned_orders[ $manual_id ] = $manual_order;
         }
     }
     $others = array();
@@ -2778,13 +2817,18 @@ function wcfh_render_dashboard_page() {
                 </div>
             </div>
 
-            <?php if ( ! empty( $pinned_ids ) ) : ?>
-                <p style="margin:0 0 8px;">
-                    <span style="display:inline-block;width:12px;height:12px;background:#c8e8d2;border-left:4px solid #1e8e3e;vertical-align:middle;"></span>
-                    <strong><?php echo esc_html( count( $pinned_ids ) ); ?></strong> order(s) labelled today are pinned to the top.
+            <?php $pin_add_url = wp_nonce_url( $view_page_url, 'wcfh_pin_add' ) . '&wcfh_pin_add='; ?>
+            <p style="margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                <span style="display:inline-block;width:12px;height:12px;background:#c8e8d2;border-left:4px solid #1e8e3e;"></span>
+                <span><strong><?php echo esc_html( count( $pinned_ids ) ); ?></strong> pinned order(s) at the top.</span>
+                <button type="button" class="button button-small" id="wcfh-pin-select-all">Select all pinned</button>
+                <button type="button" class="button button-small" id="wcfh-pin-add-ticked" data-url="<?php echo esc_url( $pin_add_url ); ?>">Add ticked orders to list</button>
+                <input type="text" id="wcfh-pin-add-input" placeholder="Order # to add" size="14" style="height:24px;min-height:0;">
+                <button type="button" class="button button-small" id="wcfh-pin-add-btn" data-url="<?php echo esc_url( $pin_add_url ); ?>">Add</button>
+                <?php if ( ! empty( $pinned_ids ) ) : ?>
                     <a class="button button-small" href="<?php echo esc_url( wp_nonce_url( add_query_arg( 'wcfh_clear_pinned', '1', $view_page_url ), 'wcfh_clear_pinned' ) ); ?>">Clear today's list</a>
-                </p>
-            <?php endif; ?>
+                <?php endif; ?>
+            </p>
             <div style="overflow-x:auto;">
             <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1700px;">
                 <thead>
@@ -3035,6 +3079,34 @@ function wcfh_render_dashboard_page() {
         const searchAllBtn      = document.getElementById('wcfh-search-all-btn');
         const visibleCountEl    = document.getElementById('wcfh-visible-count');
         const emptyFilterRow    = document.getElementById('wcfh-no-matching-rows');
+        (function() {
+            const sel = document.getElementById('wcfh-pin-select-all');
+            if (sel) {
+                sel.addEventListener('click', function() {
+                    const boxes = document.querySelectorAll('tr.wcfh-today-labelled input[name="order_ids[]"]');
+                    const allOn = Array.from(boxes).every(function(b) { return b.checked; });
+                    boxes.forEach(function(b) { b.checked = !allOn; });
+                });
+            }
+            const go = function(btn, value) {
+                if (!value) { return; }
+                window.location.href = btn.getAttribute('data-url') + encodeURIComponent(value);
+            };
+            const addTicked = document.getElementById('wcfh-pin-add-ticked');
+            if (addTicked) {
+                addTicked.addEventListener('click', function() {
+                    const ids = Array.from(document.querySelectorAll('input[name="order_ids[]"]:checked')).map(function(b) { return b.value; });
+                    if (!ids.length) { alert('Tick the orders you want to add first.'); return; }
+                    go(addTicked, ids.join(','));
+                });
+            }
+            const addBtn = document.getElementById('wcfh-pin-add-btn');
+            const addInput = document.getElementById('wcfh-pin-add-input');
+            if (addBtn && addInput) {
+                addBtn.addEventListener('click', function() { go(addBtn, addInput.value.trim()); });
+                addInput.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); go(addBtn, addInput.value.trim()); } });
+            }
+        })();
         const orderRows         = Array.from(document.querySelectorAll('tr.wcfh-order-row'));
 
         function syncSelectAllCheckbox() {
