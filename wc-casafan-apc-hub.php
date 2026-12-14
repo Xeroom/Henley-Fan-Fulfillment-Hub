@@ -3726,7 +3726,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             );
         }
 
-        $company_name = $order->get_shipping_company() ?: ( $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name() );
+        $company_name = trim( (string) $order->get_shipping_company() );
         $person_name  = $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name();
         $address_1    = $order->get_shipping_address_1() ?: $order->get_billing_address_1();
         $address_2    = $order->get_shipping_address_2() ?: $order->get_billing_address_2();
