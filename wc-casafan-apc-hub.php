@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.1
+ * Version: 2.34.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.2';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2704,7 +2704,7 @@ function wcfh_render_dashboard_page() {
             </div>
 
             <div style="overflow-x:auto;">
-            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1500px;">
+            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1700px;">
                 <thead>
                     <tr>
                         <td id="cb" class="manage-column column-cb check-column">
@@ -2713,7 +2713,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 75px;">Order #</th>
                         <th style="width: 110px;">Date</th>
                         <th style="width: 150px;">Customer, Postcode &amp; Phone</th>
-                        <th>Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
+                        <th style="width: 400px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 185px;">Label Instructions</th>
                         <th style="width: 100px;">Casafan PO</th>
                         <th style="width: 95px;">Xero Inv #</th>
@@ -2771,7 +2771,7 @@ function wcfh_render_dashboard_page() {
                                     $skus_list[]  = $sku;
                                     $item_id = (int) $item->get_id();
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line" style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
+                                        '<label class="wcfh-dn-line" style="display:flex;align-items:center;gap:6px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code></span></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
