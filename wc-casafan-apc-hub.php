@@ -1318,6 +1318,45 @@ function wcfh_get_posted_special_comments() {
 }
 
 // Shared HTML covering email for despatchers; $details_html is pre-escaped markup shown after the greeting.
+// Summary table for covering emails. Each row: order_number, customer_name, postcode, boxes (optional), waybill (optional), items (optional HTML-safe text).
+function wcfh_build_order_summary_html( $rows ) {
+    $cell  = 'border:1px solid #ccc;padding:6px;vertical-align:top;';
+    $html  = '<p><strong>Summary of orders (' . count( $rows ) . '):</strong></p>';
+    $html .= '<table style="border-collapse:collapse;margin:8px 0 14px;font-size:13px"><thead><tr style="background:#e3f4e8">';
+    foreach ( array( 'Order #', 'Customer', 'Postcode', 'Items', 'Boxes', 'APC Waybill' ) as $head ) {
+        $html .= '<th style="' . $cell . 'text-align:left">' . esc_html( $head ) . '</th>';
+    }
+    $html .= '</tr></thead><tbody>';
+    $total_boxes = 0;
+    foreach ( $rows as $i => $row ) {
+        $total_boxes += (int) ( $row['boxes'] ?? 0 );
+        $html .= '<tr' . ( $i % 2 ? ' style="background:#f3faf5"' : '' ) . '>';
+        $html .= '<td style="' . $cell . '">#' . esc_html( $row['order_number'] ) . '</td>';
+        $html .= '<td style="' . $cell . '">' . esc_html( $row['customer_name'] ) . '</td>';
+        $html .= '<td style="' . $cell . '">' . esc_html( $row['postcode'] ) . '</td>';
+        $html .= '<td style="' . $cell . '">' . nl2br( esc_html( $row['items'] ?? '' ) ) . '</td>';
+        $html .= '<td style="' . $cell . '">' . ( isset( $row['boxes'] ) ? esc_html( $row['boxes'] ) : '' ) . '</td>';
+        $html .= '<td style="' . $cell . '">' . esc_html( $row['waybill'] ?? '' ) . '</td>';
+        $html .= '</tr>';
+    }
+    $html .= '</tbody></table>';
+    if ( $total_boxes > 0 ) {
+        $html .= '<p>Total boxes: <strong>' . $total_boxes . '</strong></p>';
+    }
+
+    return $html;
+}
+
+function wcfh_order_items_summary( $order ) {
+    $lines = array();
+    foreach ( $order->get_items() as $item ) {
+        $product = is_object( $item ) && method_exists( $item, 'get_product' ) ? $item->get_product() : null;
+        $sku     = $product && $product->get_sku() ? $product->get_sku() : 'NO-SKU';
+        $lines[] = sprintf( '%d x %s', (int) $item->get_quantity(), $sku );
+    }
+    return implode( "\n", $lines );
+}
+
 function wcfh_build_despatch_email_html( $what, $details_html = '' ) {
     $admin    = trim( (string) get_option( 'wcfh_fulfillment_admin_name', '' ) );
     $comments = wcfh_get_posted_special_comments();
@@ -1387,23 +1426,20 @@ function wcfh_email_merged_apc_labels( $order_ids, $target_location_key ) {
         return new WP_Error( 'wcfh_temp_pdf_failed', $message );
     }
 
-    $rows_html = '';
-    $box_total = 0;
-    foreach ( $label_data['rows'] as $row ) {
-        $box_total += $row['box_count'];
-        $rows_html .= sprintf(
-            '<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td></tr>',
-            esc_html( $row['order_number'] ),
-            esc_html( $row['customer_name'] ),
-            esc_html( $row['postcode'] ),
-            $row['box_count'],
-            esc_html( $row['waybill'] )
+    $box_total    = 0;
+    $summary_rows = array();
+    foreach ( $label_data['rows'] as $idx => $row ) {
+        $box_total     += $row['box_count'];
+        $summary_rows[] = array(
+            'order_number'  => $row['order_number'],
+            'customer_name' => $row['customer_name'],
+            'postcode'      => $row['postcode'],
+            'boxes'         => $row['box_count'],
+            'waybill'       => $row['waybill'],
+            'items'         => isset( $label_data['orders'][ $idx ] ) ? wcfh_order_items_summary( $label_data['orders'][ $idx ] ) : '',
         );
     }
-    $body = wcfh_build_despatch_email_html( 'APC labels', sprintf(
-        '<table style="border-collapse:collapse;margin:14px 0"><thead><tr><th style="border:1px solid #ccc;padding:6px">Order #</th><th style="border:1px solid #ccc;padding:6px">Customer Name</th><th style="border:1px solid #ccc;padding:6px">Postcode</th><th style="border:1px solid #ccc;padding:6px">Box Count</th><th style="border:1px solid #ccc;padding:6px">APC Waybill</th></tr></thead><tbody>%s</tbody></table>',
-        $rows_html
-    ) );
+    $body = wcfh_build_despatch_email_html( 'APC labels', wcfh_build_order_summary_html( $summary_rows ) );
     $subject      = sprintf( 'APC labels for %s (%d orders)', $location['name'], count( $label_data['rows'] ) );
     $headers      = array( 'Content-Type: text/html; charset=UTF-8' );
     $cc_emails    = wcfh_get_despatch_cc_emails( $recipients );
@@ -1939,6 +1975,8 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
         }
         $notes[] = array(
             'order_number' => (string) $order->get_order_number(),
+            'customer_name' => (string) ( $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name() ),
+            'postcode'     => $get_address_value( 'postcode' ),
             'date'         => $date ? $date->date( 'd M Y' ) : current_time( 'd M Y' ),
             'po'           => $po,
             'xero'         => $xero,
@@ -1986,7 +2024,21 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
     $sent = wp_mail(
         $recipients,
         sprintf( 'Delivery notes / picking slips for %s (%d orders)', $location['name'], count( $notes ) ),
-        wcfh_build_despatch_email_html( 'despatch notes' ),
+        wcfh_build_despatch_email_html( 'despatch notes', wcfh_build_order_summary_html( array_map( function( $n ) {
+            $lines = array();
+            foreach ( $n['items'] as $it ) {
+                if ( empty( $it['struck'] ) ) {
+                    $lines[] = sprintf( '%d x %s', (int) $it['quantity'], $it['sku'] );
+                }
+            }
+            return array(
+                'order_number'  => $n['order_number'],
+                'customer_name' => $n['customer_name'],
+                'postcode'      => $n['postcode'],
+                'waybill'       => $n['consignment'],
+                'items'         => implode( "\n", $lines ),
+            );
+        }, $notes ) ) ),
         $dn_headers,
         array( $temp_pdf )
     );
@@ -2301,7 +2353,7 @@ function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
         foreach ( $cc as $cc_email ) {
             $headers[] = 'Cc: ' . $cc_email;
         }
-        $body = wcfh_build_despatch_email_html( 'the APC collection manifest', sprintf( '<p>Manifest %s: %d consignment(s).</p><p><em>Note: this manifest is based on bookings made in the Hub. Please check the APC manifest to be certain.</em></p>', esc_html( $ref ), count( $data['rows'] ) ) );
+        $body = wcfh_build_despatch_email_html( 'the APC collection manifest', sprintf( '<p>Manifest %s: %d consignment(s).</p>', esc_html( $ref ), count( $data['rows'] ) ) . wcfh_build_order_summary_html( array_map( function( $row, $o ) { $row['items'] = wcfh_order_items_summary( $o ); return $row; }, $data['rows'], $data['orders'] ) ) . '<p><em>Note: this manifest is based on bookings made in the Hub. Please check the APC manifest to be certain.</em></p>' );
         $sent = wp_mail( $recipients, sprintf( 'APC manifest %s for %s', $ref, $location['name'] ), $body, $headers, array( $temp_path ) );
         if ( file_exists( $temp_path ) ) {
             unlink( $temp_path );
