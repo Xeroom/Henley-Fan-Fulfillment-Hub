@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.7
+ * Version: 2.34.8
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.7';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.8';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2619,6 +2619,7 @@ function wcfh_render_dashboard_page() {
                 .wcfh-note-modal .wcfh-note-box { background:#fff; border-radius:6px; padding:16px 18px; width:min(480px,92vw); box-shadow:0 8px 30px rgba(0,0,0,.3); }
                 .wcfh-note-modal textarea { width:100%; }
                 .wcfh-today-labelled > th, .wcfh-today-labelled > td { background:#e3f4e8 !important; }
+                .wcfh-today-labelled.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-today-alt > td { background:#c8e8d2 !important; }
                 .wcfh-today-labelled > th.check-column { box-shadow:inset 4px 0 0 #1e8e3e; }
                 .wcfh-dn-line.wcfh-dn-off { opacity:.5; text-decoration:line-through; }
                 .wcfh-despatch-strip { background:#fffbe6; border:1px solid #e0a800; border-radius:4px; padding:10px 14px; margin:0 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
@@ -2780,7 +2781,7 @@ function wcfh_render_dashboard_page() {
                             <td colspan="12"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
                         </tr>
                     <?php else : ?>
-                        <?php foreach ( $orders as $order ) :
+                        <?php $pinned_row_no = 0; foreach ( $orders as $order ) :
                             try {
                                 if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) || ! method_exists( $order, 'get_edit_order_url' ) ) {
                                     continue;
@@ -2843,7 +2844,11 @@ function wcfh_render_dashboard_page() {
 
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
                         ?>
-                            <tr class="wcfh-order-row<?php echo in_array( (int) $order_id, $pinned_ids, true ) ? ' wcfh-today-labelled' : ''; ?>"
+                            <tr class="wcfh-order-row<?php
+                                if ( in_array( (int) $order_id, $pinned_ids, true ) ) {
+                                    echo ' wcfh-today-labelled' . ( ( $pinned_row_no++ % 2 ) ? ' wcfh-today-alt' : '' );
+                                }
+                            ?>"
                                 data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), wcfh_get_order_invoice_number( $order ) ) ) ) ) ); ?>"
                                 data-order-number="<?php echo esc_attr( strtolower( (string) $order->get_order_number() ) ); ?>"
                                 data-customer="<?php echo esc_attr( strtolower( (string) $customer_name ) ); ?>"
