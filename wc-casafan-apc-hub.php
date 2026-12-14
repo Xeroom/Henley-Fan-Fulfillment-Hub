@@ -2532,6 +2532,22 @@ function wcfh_render_dashboard_page() {
         }
     }
 
+    // Orders labelled today are pinned to the top of every view/search and highlighted.
+    $pinned_orders = array();
+    foreach ( wcfh_get_todays_labeled_orders( '' ) as $pin_order ) {
+        if ( is_object( $pin_order ) && ! is_a( $pin_order, 'WC_Order_Refund' ) ) {
+            $pinned_orders[ $pin_order->get_id() ] = $pin_order;
+        }
+    }
+    $others = array();
+    foreach ( $orders as $o ) {
+        if ( is_object( $o ) && ! isset( $pinned_orders[ $o->get_id() ] ) ) {
+            $others[] = $o;
+        }
+    }
+    $orders = array_merge( array_values( $pinned_orders ), $others );
+    $pinned_ids = array_keys( $pinned_orders );
+
     $next_po        = (int) get_option( 'wcfh_next_po_number', 2952 );
     $casafan_email  = get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' );
     $default_unit_w = max( 0.1, (float) get_option( 'wcfh_apc_default_item_weight', 8.0 ) );
@@ -2601,6 +2617,8 @@ function wcfh_render_dashboard_page() {
                 .wcfh-note-modal.open { display:flex; }
                 .wcfh-note-modal .wcfh-note-box { background:#fff; border-radius:6px; padding:16px 18px; width:min(480px,92vw); box-shadow:0 8px 30px rgba(0,0,0,.3); }
                 .wcfh-note-modal textarea { width:100%; }
+                .wcfh-today-labelled > th, .wcfh-today-labelled > td { background:#e3f4e8 !important; }
+                .wcfh-today-labelled > th.check-column { box-shadow:inset 4px 0 0 #1e8e3e; }
                 .wcfh-dn-line.wcfh-dn-off { opacity:.5; text-decoration:line-through; }
                 .wcfh-despatch-strip { background:#fffbe6; border:1px solid #e0a800; border-radius:4px; padding:10px 14px; margin:0 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
             </style>
@@ -2736,7 +2754,7 @@ function wcfh_render_dashboard_page() {
             </div>
 
             <div style="overflow-x:auto;">
-            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1500px;">
+            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1700px;">
                 <thead>
                     <tr>
                         <td id="cb" class="manage-column column-cb check-column">
@@ -2745,7 +2763,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 75px;">Order #</th>
                         <th style="width: 110px;">Date</th>
                         <th style="width: 150px;">Customer, Postcode &amp; Phone</th>
-                        <th>Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
+                        <th style="width: 400px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 185px;">Label Instructions</th>
                         <th style="width: 100px;">Casafan PO</th>
                         <th style="width: 95px;">Xero Inv #</th>
@@ -2803,7 +2821,7 @@ function wcfh_render_dashboard_page() {
                                     $skus_list[]  = $sku;
                                     $item_id = (int) $item->get_id();
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line" style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
+                                        '<label class="wcfh-dn-line" style="display:flex;align-items:center;gap:6px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code></span></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
@@ -2824,7 +2842,7 @@ function wcfh_render_dashboard_page() {
 
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
                         ?>
-                            <tr class="wcfh-order-row"
+                            <tr class="wcfh-order-row<?php echo in_array( (int) $order_id, $pinned_ids, true ) ? ' wcfh-today-labelled' : ''; ?>"
                                 data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), wcfh_get_order_invoice_number( $order ) ) ) ) ) ); ?>"
                                 data-order-number="<?php echo esc_attr( strtolower( (string) $order->get_order_number() ) ); ?>"
                                 data-customer="<?php echo esc_attr( strtolower( (string) $customer_name ) ); ?>"
@@ -3758,7 +3776,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             );
         }
 
-        $company_name = $order->get_shipping_company() ?: ( $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name() );
+        $company_name = trim( (string) $order->get_shipping_company() );
         $person_name  = $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name();
         $address_1    = $order->get_shipping_address_1() ?: $order->get_billing_address_1();
         $address_2    = $order->get_shipping_address_2() ?: $order->get_billing_address_2();
