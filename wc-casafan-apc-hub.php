@@ -2722,7 +2722,7 @@ function wcfh_render_dashboard_page() {
             </div>
 
             <div style="overflow-x:auto;">
-            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1500px;">
+            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1700px;">
                 <thead>
                     <tr>
                         <td id="cb" class="manage-column column-cb check-column">
@@ -2731,7 +2731,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 75px;">Order #</th>
                         <th style="width: 110px;">Date</th>
                         <th style="width: 150px;">Customer, Postcode &amp; Phone</th>
-                        <th>Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
+                        <th style="width: 400px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 185px;">Label Instructions</th>
                         <th style="width: 100px;">Casafan PO</th>
                         <th style="width: 95px;">Xero Inv #</th>
@@ -2789,7 +2789,7 @@ function wcfh_render_dashboard_page() {
                                     $skus_list[]  = $sku;
                                     $item_id = (int) $item->get_id();
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line" style="display:inline-flex;align-items:center;gap:4px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> %4$s <code>[%5$s]</code></label>',
+                                        '<label class="wcfh-dn-line" style="display:flex;align-items:center;gap:6px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code></span></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
@@ -3744,7 +3744,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             );
         }
 
-        $company_name = $order->get_shipping_company() ?: ( $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name() );
+        $company_name = trim( (string) $order->get_shipping_company() );
         $person_name  = $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name();
         $address_1    = $order->get_shipping_address_1() ?: $order->get_billing_address_1();
         $address_2    = $order->get_shipping_address_2() ?: $order->get_billing_address_2();
