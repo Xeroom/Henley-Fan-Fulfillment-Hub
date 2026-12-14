@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.1
+ * Version: 2.34.5
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.5';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2137,6 +2137,20 @@ function wcfh_get_manifest_data( $order_ids ) {
     return array( 'rows' => $rows, 'orders' => $orders );
 }
 
+// With nothing ticked, a manifest covers every order labelled today.
+function wcfh_manifest_order_ids_or_today( $order_ids ) {
+    if ( ! empty( $order_ids ) ) {
+        return $order_ids;
+    }
+    $ids = array();
+    foreach ( wcfh_get_todays_labeled_orders( '' ) as $o ) {
+        if ( is_object( $o ) && ! is_a( $o, 'WC_Order_Refund' ) ) {
+            $ids[] = $o->get_id();
+        }
+    }
+    return $ids;
+}
+
 function wcfh_get_order_manifest_ref( $order ) {
     $ref = (string) $order->get_meta( '_wcfh_manifest_ref' );
     return $ref;
@@ -2322,8 +2336,9 @@ function wcfh_maybe_preview_manifest() {
     check_admin_referer( 'wcfh_bulk_action_nonce' );
 
     $order_ids = isset( $_POST['order_ids'] ) ? array_map( 'absint', (array) $_POST['order_ids'] ) : array();
+    $order_ids = wcfh_manifest_order_ids_or_today( $order_ids );
     if ( empty( $order_ids ) ) {
-        wp_die( 'Please select at least one order using the checkboxes on the left.', '', array( 'back_link' => true ) );
+        wp_die( 'No orders have been labelled today, so there is no manifest to preview.', '', array( 'back_link' => true ) );
     }
     $result = wcfh_process_manifest( $order_ids, isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1', 'preview' );
     if ( is_wp_error( $result ) ) {
@@ -2363,6 +2378,9 @@ function wcfh_render_dashboard_page() {
         $parcel_weights = isset( $_POST['parcel_weight'] ) ? (array) $_POST['parcel_weight'] : array();
         $delivery_notes = isset( $_POST['delivery_instructions'] ) ? (array) $_POST['delivery_instructions'] : array();
         $dn_items       = isset( $_POST['dn_items'] ) ? wp_unslash( (array) $_POST['dn_items'] ) : array();
+        if ( in_array( $action, array( 'create_manifest', 'email_manifest' ), true ) ) {
+            $order_ids = wcfh_manifest_order_ids_or_today( $order_ids );
+        }
         if ( empty( $order_ids ) ) {
             $notice_message = 'Please select at least one order using the checkboxes on the left.';
             $notice_type    = 'error';
