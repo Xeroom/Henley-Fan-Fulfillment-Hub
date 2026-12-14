@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.13
+ * Version: 2.34.14
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.13';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.14';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2189,19 +2189,10 @@ function wcfh_get_manifest_data( $order_ids ) {
     return array( 'rows' => $rows, 'orders' => $orders );
 }
 
-// With nothing ticked: Create uses every order labelled today; Preview/Email reuse the manifest last created today.
-function wcfh_manifest_order_ids_or_today( $order_ids, $mode = 'create' ) {
-    if ( ! empty( $order_ids ) ) {
-        return $order_ids;
-    }
-    if ( $mode !== 'create' ) {
-        $last = get_option( 'wcfh_last_manifest' );
-        if ( is_array( $last ) && ( $last['date'] ?? '' ) === current_time( 'Y-m-d' ) && ! empty( $last['ids'] ) ) {
-            return array_map( 'absint', $last['ids'] );
-        }
-    }
+// A manifest always covers every order labelled today; ticked boxes are ignored (a just-booked order is ticked by default, which previously limited the manifest to it).
+function wcfh_manifest_order_ids_or_today( $order_ids = array(), $mode = 'create' ) {
     $ids = array();
-    foreach ( wcfh_get_todays_labeled_orders( '' ) as $o ) {
+    foreach ( wcfh_query_todays_labeled_orders() as $o ) {
         if ( is_object( $o ) && ! is_a( $o, 'WC_Order_Refund' ) ) {
             $ids[] = $o->get_id();
         }
@@ -2386,7 +2377,7 @@ function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
 
     return $mode === 'email'
         ? sprintf( 'Success! APC manifest %s (%d consignment(s)) emailed to %s (%s).', $ref, count( $data['rows'] ), $location['name'], $emailed )
-        : sprintf( 'APC manifest %s created for %d consignment(s). Preview Manifest and Email Manifest will now use this manifest.', $ref, count( $data['rows'] ) );
+        : sprintf( 'APC manifest %s created for %d consignment(s). Preview Manifest and Email Manifest always cover every order labelled today.', $ref, count( $data['rows'] ) );
 }
 
 function wcfh_get_manual_pinned_ids() {
