@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.10
+ * Version: 2.34.11
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.10';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.11';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2809,6 +2809,11 @@ function wcfh_render_dashboard_page() {
                 </div>
 
                 <div>
+                    <label for="wcfh-filter-label-date" style="font-weight: 600; margin-right: 4px;">Label date:</label>
+                    <input type="date" id="wcfh-filter-label-date" title="Show only orders whose APC label was created on this date">
+                </div>
+
+                <div>
                     <button type="button" id="wcfh-clear-filters" class="button">Clear Filters</button>
                     <button type="button" id="wcfh-sync-apc-btn" class="button" style="margin-left: 4px;">🔄 Sync APC Statuses</button>
                 </div>
@@ -2830,7 +2835,7 @@ function wcfh_render_dashboard_page() {
                 <?php endif; ?>
             </p>
             <div style="overflow-x:auto;">
-            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1700px;">
+            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1800px;">
                 <thead>
                     <tr>
                         <td id="cb" class="manage-column column-cb check-column">
@@ -2838,6 +2843,7 @@ function wcfh_render_dashboard_page() {
                         </td>
                         <th style="width: 75px;">Order #</th>
                         <th style="width: 110px;">Date</th>
+                        <th style="width: 100px;">Label Date</th>
                         <th style="width: 150px;">Customer, Postcode &amp; Phone</th>
                         <th style="width: 400px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 185px;">Label Instructions</th>
@@ -2852,7 +2858,7 @@ function wcfh_render_dashboard_page() {
                 <tbody>
                     <?php if ( empty( $orders ) ) : ?>
                         <tr>
-                            <td colspan="12"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
+                            <td colspan="13"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
                         </tr>
                     <?php else : ?>
                         <?php $pinned_row_no = 0; foreach ( $orders as $order ) :
@@ -2917,6 +2923,8 @@ function wcfh_render_dashboard_page() {
                                 $wc_status     = strtolower( (string) $order->get_status() );
 
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
+                                $label_date_raw     = ( $apc_consignment || $apc_order_id ) ? (string) $order->get_meta( '_apc_booked_at' ) : '';
+                                $label_date_ts      = $label_date_raw !== '' ? strtotime( $label_date_raw ) : 0;
                         ?>
                             <tr class="wcfh-order-row<?php
                                 if ( in_array( (int) $order_id, $pinned_ids, true ) ) {
@@ -2929,6 +2937,7 @@ function wcfh_render_dashboard_page() {
                                 data-postcode="<?php echo esc_attr( strtolower( (string) $postcode ) ); ?>"
                                 data-skus="<?php echo esc_attr( strtolower( implode( ' ', $skus_list ) ) ); ?>"
                                 data-wc-status="<?php echo esc_attr( $wc_status ); ?>"
+                                data-label-date="<?php echo esc_attr( $label_date_ts ? wp_date( 'Y-m-d', $label_date_ts ) : '' ); ?>"
                                 data-fulfillment-status="<?php echo esc_attr( $fulfillment_status ); ?>">
                                 <th scope="row" class="check-column">
                                     <input type="checkbox" name="order_ids[]" value="<?php echo esc_attr( $order_id ); ?>" <?php checked( in_array( (int) $order_id, $just_booked_ids, true ) ); ?>>
@@ -2940,6 +2949,7 @@ function wcfh_render_dashboard_page() {
                                     <span class="wcfh-wc-status-label" style="font-size:11px; color:#666; text-transform:capitalize;"><?php echo esc_html( $order->get_status() ); ?></span>
                                 </td>
                                 <td><?php echo esc_html( $date_display ); ?></td>
+                                <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M Y', $label_date_ts ) ) : '—'; ?></td>
                                 <td>
                                     <strong><?php echo esc_html( $customer_name ); ?></strong><br>
                                     <span style="color: #555;"><?php echo esc_html( $postcode ); ?></span>
@@ -3060,7 +3070,7 @@ function wcfh_render_dashboard_page() {
                             }
                         endforeach; ?>
                         <tr id="wcfh-no-matching-rows" style="display: none;">
-                            <td colspan="12">No orders match the current search or status filters.</td>
+                            <td colspan="13">No orders match the current search or status filters.</td>
                         </tr>
                     <?php endif; ?>
                 </tbody>
@@ -3075,6 +3085,7 @@ function wcfh_render_dashboard_page() {
         const searchInput       = document.getElementById('wcfh-search-input');
         const fulfillmentSelect = document.getElementById('wcfh-filter-fulfillment');
         const wcStatusSelect    = document.getElementById('wcfh-filter-wc-status');
+        const labelDateInput    = document.getElementById('wcfh-filter-label-date');
         const clearBtn          = document.getElementById('wcfh-clear-filters');
         const searchAllBtn      = document.getElementById('wcfh-search-all-btn');
         const visibleCountEl    = document.getElementById('wcfh-visible-count');
@@ -3133,6 +3144,7 @@ function wcfh_render_dashboard_page() {
             const compactQuery     = normalizedQuery.replace(/\s+/g, '');
             const fulfillmentValue = fulfillmentSelect ? fulfillmentSelect.value : 'all';
             const wcStatusValue    = wcStatusSelect ? wcStatusSelect.value : 'all';
+            const labelDateValue   = labelDateInput ? labelDateInput.value : '';
 
             let visibleCount = 0;
 
@@ -3157,7 +3169,9 @@ function wcfh_render_dashboard_page() {
                 const matchesFulfillment = (fulfillmentValue === 'all') || (fulfillmentStatus === fulfillmentValue);
                 const matchesWcStatus    = (wcStatusValue === 'all') || (wcStatus === wcStatusValue);
 
-                const isVisible = matchesSearch && matchesFulfillment && matchesWcStatus;
+                const matchesLabelDate   = !labelDateValue || (row.getAttribute('data-label-date') || '') === labelDateValue;
+
+                const isVisible = matchesSearch && matchesFulfillment && matchesWcStatus && matchesLabelDate;
                 row.style.display = isVisible ? '' : 'none';
 
                 if (isVisible) {
@@ -3234,6 +3248,9 @@ function wcfh_render_dashboard_page() {
         }
         if (wcStatusSelect) {
             wcStatusSelect.addEventListener('change', applyFilters);
+        }
+        if (labelDateInput) {
+            labelDateInput.addEventListener('change', applyFilters);
         }
         if (clearBtn) {
             clearBtn.addEventListener('click', function() {
