@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.6
+ * Version: 2.34.7
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.6';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.7';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2197,7 +2197,8 @@ function wcfh_build_manifest_pdf( $rows, $location_name, $ref ) {
         $text( 'Manifest ref: ' . $ref, 40, 768, 10 );
         $text( 'Date: ' . wp_date( 'd/m/Y H:i' ), 40, 754, 10 );
         $text( 'Collection / despatch location: ' . $location_name, 40, 740, 10 );
-        $y = 715;
+        $text( 'NOTE: Based on bookings made in this Hub. Check the APC manifest to be certain.', 40, 722, 9, true );
+        $y = 698;
         $text( 'Order #', 40, $y, 10, true );
         $text( 'Customer', 100, $y, 10, true );
         $text( 'Postcode', 300, $y, 10, true );
@@ -2300,7 +2301,7 @@ function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
         foreach ( $cc as $cc_email ) {
             $headers[] = 'Cc: ' . $cc_email;
         }
-        $body = wcfh_build_despatch_email_html( 'the APC collection manifest', sprintf( '<p>Manifest %s: %d consignment(s).</p>', esc_html( $ref ), count( $data['rows'] ) ) );
+        $body = wcfh_build_despatch_email_html( 'the APC collection manifest', sprintf( '<p>Manifest %s: %d consignment(s).</p><p><em>Note: this manifest is based on bookings made in the Hub. Please check the APC manifest to be certain.</em></p>', esc_html( $ref ), count( $data['rows'] ) ) );
         $sent = wp_mail( $recipients, sprintf( 'APC manifest %s for %s', $ref, $location['name'] ), $body, $headers, array( $temp_path ) );
         if ( file_exists( $temp_path ) ) {
             unlink( $temp_path );
