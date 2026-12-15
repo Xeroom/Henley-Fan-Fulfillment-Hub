@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.4
+ * Version: 2.38.5
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -3021,7 +3021,8 @@ function wcfh_render_dashboard_page() {
                     <a class="button button-small" href="<?php echo esc_url( wp_nonce_url( add_query_arg( 'wcfh_clear_pinned', '1', $view_page_url ), 'wcfh_clear_pinned' ) ); ?>">Clear today's list</a>
                 <?php endif; ?>
             </p>
-            <div style="overflow-x:auto;">
+            <div id="wcfh-scroll-top" style="overflow-x:auto;overflow-y:hidden;height:16px;"><div style="height:1px;"></div></div>
+            <div id="wcfh-scroll-main" style="overflow-x:auto;">
             <style>
                 .wcfh-orders-table th, .wcfh-orders-table td { padding:5px 6px; font-size:12px; line-height:1.35; }
                 .wcfh-orders-table thead th { font-size:12px; }
@@ -3542,6 +3543,22 @@ function wcfh_render_dashboard_page() {
         }
 
         const mainForm = document.getElementById('wcfh-main-form');
+        // Mirror the table's horizontal scroll bar above the list.
+        (function() {
+            const top = document.getElementById('wcfh-scroll-top');
+            const main = document.getElementById('wcfh-scroll-main');
+            if (!top || !main) return;
+            const sync = function() {
+                top.firstElementChild.style.width = main.scrollWidth + 'px';
+                top.style.display = main.scrollWidth > main.clientWidth ? '' : 'none';
+            };
+            let lock = false;
+            top.addEventListener('scroll', function() { if (lock) { lock = false; return; } lock = true; main.scrollLeft = top.scrollLeft; });
+            main.addEventListener('scroll', function() { if (lock) { lock = false; return; } lock = true; top.scrollLeft = main.scrollLeft; });
+            window.addEventListener('resize', sync);
+            if (window.ResizeObserver) new ResizeObserver(sync).observe(main.querySelector('table'));
+            sync();
+        })();
         (function() {
             const modal = document.createElement('div');
             modal.className = 'wcfh-note-modal';
