@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.6
+ * Version: 2.38.7
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.3';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.7';
 }
 
 function wcfh_get_saved_github_token() {
@@ -94,120 +94,132 @@ function wcfh_handle_force_hub_update() {
     }
     check_admin_referer( 'wcfh_check_install_hub_update' );
 
-    $current_ver = wcfh_get_installed_plugin_version();
-    $raw_url     = 'https://raw.githubusercontent.com/Xeroom/Henley-Fan-Fulfillment-Hub/main/wc-casafan-apc-hub.php?t=' . time();
-    $version_res = wp_remote_get( $raw_url, array( 'timeout' => 30, 'headers' => array( 'Cache-Control' => 'no-cache' ) ) );
-    $notice_type = 'error';
-    if ( is_wp_error( $version_res ) ) {
-        $notice_message = 'Could not check the latest Hub version: ' . $version_res->get_error_message();
-    } elseif ( wp_remote_retrieve_response_code( $version_res ) < 200 || wp_remote_retrieve_response_code( $version_res ) >= 300 ) {
-        $notice_message = 'Could not check the latest Hub version (HTTP ' . wp_remote_retrieve_response_code( $version_res ) . ').';
-    } else {
-        $body = wp_remote_retrieve_body( $version_res );
-        if ( ! preg_match( '/^\s*\*\s*Version:\s*([^\r\n]+)/m', $body, $m ) ) {
-            $notice_message = 'The latest Hub version could not be read from GitHub.';
+    // Buffer any stray output so a notice or warning cannot blank the page or block the redirect.
+    ob_start();
+    $notice_type    = 'error';
+    $notice_message = 'The Hub update stopped unexpectedly.';
+    try {
+        $current_ver = wcfh_get_installed_plugin_version();
+        $raw_url     = 'https://raw.githubusercontent.com/Xeroom/Henley-Fan-Fulfillment-Hub/main/wc-casafan-apc-hub.php?t=' . time();
+        $version_res = wp_remote_get( $raw_url, array( 'timeout' => 30, 'headers' => array( 'Cache-Control' => 'no-cache' ) ) );
+        $notice_type = 'error';
+        if ( is_wp_error( $version_res ) ) {
+            $notice_message = 'Could not check the latest Hub version: ' . $version_res->get_error_message();
+        } elseif ( wp_remote_retrieve_response_code( $version_res ) < 200 || wp_remote_retrieve_response_code( $version_res ) >= 300 ) {
+            $notice_message = 'Could not check the latest Hub version (HTTP ' . wp_remote_retrieve_response_code( $version_res ) . ').';
         } else {
-            $remote_ver = trim( $m[1] );
-            // raw.githubusercontent.com is CDN-cached for a few minutes; cross-check the uncached API.
-            $api_headers = array( 'User-Agent' => 'WordPress', 'Accept' => 'application/vnd.github.raw+json' );
-            $api_token   = wcfh_get_saved_github_token();
-            if ( $api_token !== '' ) {
-                $api_headers['Authorization'] = 'Bearer ' . $api_token;
-            }
-            $api_res = wp_remote_get( 'https://api.github.com/repos/Xeroom/Henley-Fan-Fulfillment-Hub/contents/wc-casafan-apc-hub.php?ref=main&t=' . time(), array( 'timeout' => 30, 'headers' => $api_headers ) );
-            if ( ! is_wp_error( $api_res ) && wp_remote_retrieve_response_code( $api_res ) === 200
-                && preg_match( '/^\s*\*\s*Version:\s*([^\r\n]+)/m', wp_remote_retrieve_body( $api_res ), $api_m )
-                && version_compare( trim( $api_m[1] ), $remote_ver, '>' ) ) {
-                $remote_ver = trim( $api_m[1] );
-            }
-            if ( ! version_compare( $remote_ver, $current_ver, '>' ) ) {
-                $notice_type    = 'success';
-                $notice_message = 'Already running the latest version (v' . $current_ver . ').';
+            $body = wp_remote_retrieve_body( $version_res );
+            if ( ! preg_match( '/^\s*\*\s*Version:\s*([^\r\n]+)/m', $body, $m ) ) {
+                $notice_message = 'The latest Hub version could not be read from GitHub.';
             } else {
-                require_once ABSPATH . 'wp-admin/includes/file.php';
-                $temp_file = wp_tempnam( 'wcfh-hub-update' );
-                $temp_zip  = $temp_file ? $temp_file . '.zip' : '';
-                $temp_dir = trailingslashit( get_temp_dir() ) . 'wcfh-hub-update-' . wp_generate_uuid4();
-                if ( ! $temp_file || ! rename( $temp_file, $temp_zip ) || ! wp_mkdir_p( $temp_dir ) ) {
-                    $notice_message = 'Could not prepare temporary storage for the Hub update.';
-                    if ( ! wcfh_remove_temporary_path( $temp_file ) || ! wcfh_remove_temporary_path( $temp_zip ) || ! wcfh_remove_temporary_path( $temp_dir ) ) {
-                        $notice_message .= ' Temporary file cleanup was incomplete.';
-                    }
+                $remote_ver = trim( $m[1] );
+                // raw.githubusercontent.com is CDN-cached for a few minutes; cross-check the uncached API.
+                $api_headers = array( 'User-Agent' => 'WordPress', 'Accept' => 'application/vnd.github.raw+json' );
+                $api_token   = wcfh_get_saved_github_token();
+                if ( $api_token !== '' ) {
+                    $api_headers['Authorization'] = 'Bearer ' . $api_token;
+                }
+                $api_res = wp_remote_get( 'https://api.github.com/repos/Xeroom/Henley-Fan-Fulfillment-Hub/contents/wc-casafan-apc-hub.php?ref=main&t=' . time(), array( 'timeout' => 30, 'headers' => $api_headers ) );
+                if ( ! is_wp_error( $api_res ) && wp_remote_retrieve_response_code( $api_res ) === 200
+                    && preg_match( '/^\s*\*\s*Version:\s*([^\r\n]+)/m', wp_remote_retrieve_body( $api_res ), $api_m )
+                    && version_compare( trim( $api_m[1] ), $remote_ver, '>' ) ) {
+                    $remote_ver = trim( $api_m[1] );
+                }
+                if ( ! version_compare( $remote_ver, $current_ver, '>' ) ) {
+                    $notice_type    = 'success';
+                    $notice_message = 'Already running the latest version (v' . $current_ver . ').';
                 } else {
-                    $headers = array( 'User-Agent' => 'WordPress', 'Accept' => 'application/vnd.github+json' );
-                    $token   = wcfh_get_saved_github_token();
-                    if ( $token !== '' ) {
-                        $headers['Authorization'] = 'Bearer ' . $token;
-                    }
-                    $download = wp_remote_get( 'https://api.github.com/repos/Xeroom/Henley-Fan-Fulfillment-Hub/zipball/main', array(
-                        'timeout'  => 120,
-                        'stream'   => true,
-                        'filename' => $temp_zip,
-                        'headers'  => $headers,
-                    ) );
-                    $download_code = is_wp_error( $download ) ? 0 : wp_remote_retrieve_response_code( $download );
-                    $install_error = '';
-                    if ( is_wp_error( $download ) ) {
-                        $install_error = $download->get_error_message();
-                    } elseif ( $download_code < 200 || $download_code >= 300 ) {
-                        $install_error = 'GitHub returned HTTP ' . $download_code . ' while downloading the update.';
+                    require_once ABSPATH . 'wp-admin/includes/file.php';
+                    $temp_file = wp_tempnam( 'wcfh-hub-update' );
+                    $temp_zip  = $temp_file ? $temp_file . '.zip' : '';
+                    $temp_dir = trailingslashit( get_temp_dir() ) . 'wcfh-hub-update-' . wp_generate_uuid4();
+                    if ( ! $temp_file || ! rename( $temp_file, $temp_zip ) || ! wp_mkdir_p( $temp_dir ) ) {
+                        $notice_message = 'Could not prepare temporary storage for the Hub update.';
+                        if ( ! wcfh_remove_temporary_path( $temp_file ) || ! wcfh_remove_temporary_path( $temp_zip ) || ! wcfh_remove_temporary_path( $temp_dir ) ) {
+                            $notice_message .= ' Temporary file cleanup was incomplete.';
+                        }
                     } else {
-                        global $wp_filesystem;
-                        if ( ! WP_Filesystem() ) {
-                            $install_error = 'Could not initialize the WordPress filesystem.';
+                        $headers = array( 'User-Agent' => 'WordPress', 'Accept' => 'application/vnd.github+json' );
+                        $token   = wcfh_get_saved_github_token();
+                        if ( $token !== '' ) {
+                            $headers['Authorization'] = 'Bearer ' . $token;
+                        }
+                        $download = wp_remote_get( 'https://api.github.com/repos/Xeroom/Henley-Fan-Fulfillment-Hub/zipball/main', array(
+                            'timeout'  => 120,
+                            'stream'   => true,
+                            'filename' => $temp_zip,
+                            'headers'  => $headers,
+                        ) );
+                        $download_code = is_wp_error( $download ) ? 0 : wp_remote_retrieve_response_code( $download );
+                        $install_error = '';
+                        if ( is_wp_error( $download ) ) {
+                            $install_error = $download->get_error_message();
+                        } elseif ( $download_code < 200 || $download_code >= 300 ) {
+                            $install_error = 'GitHub returned HTTP ' . $download_code . ' while downloading the update.';
                         } else {
-                            $unzip_result = unzip_file( $temp_zip, $temp_dir );
-                            if ( is_wp_error( $unzip_result ) ) {
-                                $install_error = implode( ' ', $unzip_result->get_error_messages() );
+                            global $wp_filesystem;
+                            if ( ! WP_Filesystem() ) {
+                                $install_error = 'Could not initialize the WordPress filesystem.';
                             } else {
-                                $plugin_source = '';
-                                $iterator = new RecursiveIteratorIterator(
-                                    new RecursiveDirectoryIterator( $temp_dir, FilesystemIterator::SKIP_DOTS ),
-                                    RecursiveIteratorIterator::SELF_FIRST
-                                );
-                                foreach ( $iterator as $path => $file ) {
-                                    if ( $file->isDir() && ! $file->isLink() && $wp_filesystem->exists( trailingslashit( $path ) . basename( __FILE__ ) ) ) {
-                                        $plugin_source = trailingslashit( $path );
-                                        break;
-                                    }
-                                }
-                                if ( $plugin_source === '' ) {
-                                    $install_error = 'The downloaded archive did not contain the Hub plugin file.';
+                                $unzip_result = unzip_file( $temp_zip, $temp_dir );
+                                if ( is_wp_error( $unzip_result ) ) {
+                                    $install_error = implode( ' ', $unzip_result->get_error_messages() );
                                 } else {
-                                    $archive_data = get_file_data( $plugin_source . basename( __FILE__ ), array( 'Version' => 'Version' ) );
-                                    if ( empty( $archive_data['Version'] ) || version_compare( $archive_data['Version'], $remote_ver, '!=' ) ) {
-                                        $install_error = 'The downloaded Hub archive does not match the version reported by GitHub.';
+                                    $plugin_source = '';
+                                    $iterator = new RecursiveIteratorIterator(
+                                        new RecursiveDirectoryIterator( $temp_dir, FilesystemIterator::SKIP_DOTS ),
+                                        RecursiveIteratorIterator::SELF_FIRST
+                                    );
+                                    foreach ( $iterator as $path => $file ) {
+                                        if ( $file->isDir() && ! $file->isLink() && $wp_filesystem->exists( trailingslashit( $path ) . basename( __FILE__ ) ) ) {
+                                            $plugin_source = trailingslashit( $path );
+                                            break;
+                                        }
+                                    }
+                                    if ( $plugin_source === '' ) {
+                                        $install_error = 'The downloaded archive did not contain the Hub plugin file.';
                                     } else {
-                                        $copy_result = copy_dir( $plugin_source, plugin_dir_path( __FILE__ ) );
-                                        if ( is_wp_error( $copy_result ) ) {
-                                            $install_error = implode( ' ', $copy_result->get_error_messages() );
-                                        } elseif ( ! $copy_result ) {
-                                            $install_error = 'WordPress could not copy the updated Hub files into the existing plugin folder.';
+                                        $archive_data = get_file_data( $plugin_source . basename( __FILE__ ), array( 'Version' => 'Version' ) );
+                                        if ( empty( $archive_data['Version'] ) || version_compare( $archive_data['Version'], $remote_ver, '!=' ) ) {
+                                            $install_error = 'The downloaded Hub archive does not match the version reported by GitHub.';
+                                        } else {
+                                            $copy_result = copy_dir( $plugin_source, plugin_dir_path( __FILE__ ) );
+                                            if ( is_wp_error( $copy_result ) ) {
+                                                $install_error = implode( ' ', $copy_result->get_error_messages() );
+                                            } elseif ( ! $copy_result ) {
+                                                $install_error = 'WordPress could not copy the updated Hub files into the existing plugin folder.';
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    $dir_cleanup_ok = wcfh_remove_temporary_path( $temp_dir );
-                    $zip_cleanup_ok = wcfh_remove_temporary_path( $temp_zip );
-                    if ( $install_error === '' ) {
-                        wp_clean_plugins_cache( true );
-                        delete_site_transient( 'update_plugins' );
-                        $notice_type    = 'success';
-                        $notice_message = 'Updated Henley Fan Fulfillment Hub from v' . $current_ver . ' to v' . $remote_ver . '!';
-                        if ( ! $dir_cleanup_ok || ! $zip_cleanup_ok ) {
-                            $notice_message .= ' Warning: temporary update files could not all be removed.';
-                        }
-                    } else {
-                        $notice_message = 'The Hub update could not be installed: ' . $install_error;
-                        if ( ! $dir_cleanup_ok || ! $zip_cleanup_ok ) {
-                            $notice_message .= ' Temporary file cleanup was incomplete.';
+                        $dir_cleanup_ok = wcfh_remove_temporary_path( $temp_dir );
+                        $zip_cleanup_ok = wcfh_remove_temporary_path( $temp_zip );
+                        if ( $install_error === '' ) {
+                            wp_clean_plugins_cache( true );
+                            delete_site_transient( 'update_plugins' );
+                            $notice_type    = 'success';
+                            $notice_message = 'Updated Henley Fan Fulfillment Hub from v' . $current_ver . ' to v' . $remote_ver . '!';
+                            if ( ! $dir_cleanup_ok || ! $zip_cleanup_ok ) {
+                                $notice_message .= ' Warning: temporary update files could not all be removed.';
+                            }
+                        } else {
+                            $notice_message = 'The Hub update could not be installed: ' . $install_error;
+                            if ( ! $dir_cleanup_ok || ! $zip_cleanup_ok ) {
+                                $notice_message .= ' Temporary file cleanup was incomplete.';
+                            }
                         }
                     }
                 }
             }
         }
+    } catch ( Throwable $e ) {
+        $notice_type    = 'error';
+        $notice_message = 'The Hub update failed: ' . $e->getMessage();
+    }
+    while ( ob_get_level() > 0 ) {
+        ob_end_clean();
     }
 
     set_transient(
@@ -219,7 +231,12 @@ function wcfh_handle_force_hub_update() {
         MINUTE_IN_SECONDS
     );
 
-    wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-hub' ) );
+    $hub_url = admin_url( 'admin.php?page=wc-casafan-apc-hub' );
+    if ( headers_sent() ) {
+        printf( '<meta http-equiv="refresh" content="0;url=%1$s"><p><a href="%1$s">Continue to the Fulfillment Hub</a></p>', esc_url( $hub_url ) );
+        exit;
+    }
+    wp_safe_redirect( $hub_url );
     exit;
 }
 
