@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.21
+ * Version: 2.38.23
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.21';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.23';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3271,6 +3271,8 @@ function wcfh_render_dashboard_page() {
                                 $default_instr   = $saved_instr !== '' ? $saved_instr : wcfh_build_delivery_instructions( $order );
 
                                 $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' );
+                                $ship_draft    = json_decode( (string) $order->get_meta( '_wcfh_ship_draft' ), true );
+                                $ship_draft    = is_array( $ship_draft ) ? $ship_draft : array();
                                 $note_btn_html = '<button type="button" class="button button-small wcfh-dn-note-btn" data-order="' . esc_attr( $order->get_order_number() ) . '" title="Note to customer (printed on the delivery note and saved to the order)">📝 ' . ( $saved_dn_note !== '' ? 'Note ✓' : 'Note' ) . '</button>';
                                                                 foreach ( $order->get_items() as $item ) {
                                     if ( ! is_object( $item ) || ! method_exists( $item, 'get_product' ) ) {
@@ -3286,21 +3288,33 @@ function wcfh_render_dashboard_page() {
 
                                     $skus_list[]  = $sku;
                                     $item_id = (int) $item->get_id();
+                                    $saved_line = isset( $ship_draft['items'][ $item_id ] ) && is_array( $ship_draft['items'][ $item_id ] ) ? $ship_draft['items'][ $item_id ] : array();
+                                    $line_on    = ! isset( $saved_line['include'] ) || ! empty( $saved_line['include'] );
+                                    $line_qty   = isset( $saved_line['qty'] ) ? min( $qty, max( 1, (int) $saved_line['qty'] ) ) : $qty;
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line" style="display:flex;align-items:flex-start;gap:6px;margin:2px 0;"><span style="flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:4px;"><span style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:44px;min-height:0;height:24px;line-height:1;padding:0 4px;" aria-label="Delivery note quantity"></span>%7$s</span> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code></span></label>',
+                                        '<label class="wcfh-dn-line%10$s" style="display:flex;align-items:flex-start;gap:6px;margin:2px 0;"><span style="flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:4px;"><span style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" %8$s> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%9$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:44px;min-height:0;height:24px;line-height:1;padding:0 4px;" aria-label="Delivery note quantity"></span>%7$s</span> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code></span></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
                                         esc_html( $item->get_name() ),
                                         esc_html( $sku ),
                                         esc_attr( $unit_w ),
-                                        empty( $items_html ) ? $note_btn_html : ''
+                                        empty( $items_html ) ? $note_btn_html : '',
+                                        $line_on ? 'checked' : '',
+                                        $line_qty,
+                                        $line_on ? '' : ' wcfh-dn-off'
                                     );
                                 }
 
                                 $default_boxes = max( 1, $total_qty );
                                 if ( $calc_weight <= 0 ) {
                                     $calc_weight = $default_boxes * $default_unit_w;
+                                }
+                                if ( ! empty( $ship_draft['boxes'] ) ) {
+                                    $default_boxes = min( 50, max( 1, (int) $ship_draft['boxes'] ) );
+                                }
+                                if ( ! empty( $ship_draft['weight'] ) && (float) $ship_draft['weight'] > 0 ) {
+                                    $calc_weight = (float) $ship_draft['weight'];
                                 }
 
                                 $customer_name = $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name();
@@ -3682,6 +3696,44 @@ function wcfh_render_dashboard_page() {
             if (!e.target.classList) return;
             if (e.target.classList.contains('wcfh-dn-include') || e.target.classList.contains('wcfh-dn-qty')) {
                 recalcShipment(e.target.closest('tr'));
+            }
+        });
+
+        // Item ticks, quantities, boxes and weight are saved per order so they persist until changed.
+        const shipDraftNonce = <?php echo wp_json_encode( wp_create_nonce( 'wcfh_save_ship_draft' ) ); ?>;
+        const shipDraftTimers = {};
+        function saveShipDraft(row) {
+            if (!row) return;
+            const boxEl = row.querySelector('.wcfh-box-input');
+            if (!boxEl) return;
+            const m = boxEl.name.match(/\[(\d+)\]/);
+            if (!m) return;
+            const orderId = m[1];
+            const items = {};
+            row.querySelectorAll('.wcfh-dn-line').forEach(function(line) {
+                const cb = line.querySelector('.wcfh-dn-include');
+                const q = line.querySelector('.wcfh-dn-qty');
+                if (!cb || !q) return;
+                const im = cb.name.match(/\[(\d+)\]\[include\]/);
+                if (im) items[im[1]] = { include: cb.checked ? 1 : 0, qty: parseInt(q.value, 10) || 1 };
+            });
+            const weightEl = document.getElementById(boxEl.getAttribute('data-target-weight'));
+            clearTimeout(shipDraftTimers[orderId]);
+            shipDraftTimers[orderId] = setTimeout(function() {
+                const body = new URLSearchParams();
+                body.append('action', 'wcfh_save_ship_draft');
+                body.append('nonce', shipDraftNonce);
+                body.append('order_id', orderId);
+                body.append('draft', JSON.stringify({ items: items, boxes: parseInt(boxEl.value, 10) || 1, weight: weightEl ? parseFloat(weightEl.value) || 0 : 0 }));
+                fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body });
+            }, 400);
+        }
+        document.addEventListener('change', function(e) {
+            const c = e.target.classList;
+            if (!c) return;
+            const isWeight = e.target.id && e.target.id.indexOf('wcfh-weight-') === 0;
+            if (c.contains('wcfh-dn-include') || c.contains('wcfh-dn-qty') || c.contains('wcfh-box-input') || isWeight) {
+                saveShipDraft(e.target.closest('tr'));
             }
         });
 
@@ -4532,6 +4584,31 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
 }
 
 // 8. AJAX Handler: Cancel APC Hypaship Consignment
+add_action( 'wp_ajax_wcfh_save_ship_draft', 'wcfh_ajax_save_ship_draft' );
+function wcfh_ajax_save_ship_draft() {
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! check_ajax_referer( 'wcfh_save_ship_draft', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
+    }
+    $order = wc_get_order( isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0 );
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
+    }
+    $raw   = json_decode( wp_unslash( isset( $_POST['draft'] ) ? (string) $_POST['draft'] : '' ), true );
+    $clean = array( 'items' => array(), 'boxes' => 0, 'weight' => 0 );
+    if ( is_array( $raw ) ) {
+        foreach ( (array) ( $raw['items'] ?? array() ) as $item_id => $line ) {
+            if ( is_array( $line ) ) {
+                $clean['items'][ absint( $item_id ) ] = array( 'include' => empty( $line['include'] ) ? 0 : 1, 'qty' => max( 1, absint( $line['qty'] ?? 1 ) ) );
+            }
+        }
+        $clean['boxes']  = min( 50, max( 0, absint( $raw['boxes'] ?? 0 ) ) );
+        $clean['weight'] = max( 0, round( (float) ( $raw['weight'] ?? 0 ), 1 ) );
+    }
+    $order->update_meta_data( '_wcfh_ship_draft', wp_json_encode( $clean ) );
+    $order->save();
+    wp_send_json_success();
+}
+
 add_action( 'wp_ajax_wcfh_cancel_apc_consignment', 'wcfh_ajax_cancel_apc_consignment' );
 function wcfh_ajax_cancel_apc_consignment() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
