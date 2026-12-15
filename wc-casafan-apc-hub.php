@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.17
+ * Version: 2.38.18
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.17';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.18';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4223,7 +4223,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 'County'       => wcfh_apc_clean_text( $county ?: $city, 31 ),
                 'PostalCode'   => strtoupper( wcfh_apc_clean_text( $postcode, 10 ) ),
                 'CountryCode'  => $country,
-                'Instructions' => wcfh_apc_clean_text( $instructions, 100 ),
+                'Instructions' => wcfh_apc_clean_text( $instructions, 63 ),
                 'Contact'      => array(
                     'PersonName'  => $person_name,
                     'PhoneNumber' => wcfh_apc_clean_text( wcfh_get_apc_contact_phone( $order ), 20 ),
@@ -4314,9 +4314,11 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 array_walk_recursive( $apc_order, function( $v, $k ) use ( &$blank_fields ) {
                     if ( $v === '' && ! in_array( $k, array( 'AddressLine2', 'Instructions' ), true ) ) {
                         $blank_fields[] = $k;
+                    } elseif ( is_string( $v ) && strlen( $v ) > 63 ) {
+                        $blank_fields[] = $k . ' too long';
                     }
                 } );
-                $results[] = sprintf( 'Order #%s: APC Rejected — %s%s', $order->get_order_number(), esc_html( $error_msg ), $blank_fields ? ' (blank in booking: ' . esc_html( implode( ', ', $blank_fields ) ) . ')' : '' );
+                $results[] = sprintf( 'Order #%s: APC Rejected — %s%s', $order->get_order_number(), esc_html( $error_msg ), $blank_fields ? ' (problem fields: ' . esc_html( implode( ', ', $blank_fields ) ) . ')' : '' );
                 continue;
             }
 
