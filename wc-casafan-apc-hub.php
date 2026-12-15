@@ -740,7 +740,7 @@ function wcfh_query_todays_labeled_orders() {
     $today_compact = current_time( 'Ymd' );
     $base_query       = array(
         'type'     => 'shop_order',
-        'status'   => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ),
+        'status'   => array_keys( wc_get_order_statuses() ),
         'limit'    => 100,
         'orderby'  => 'modified',
         'order'    => 'DESC',
@@ -1452,6 +1452,14 @@ function wcfh_get_order_pdf_base64_list( $order, &$debug_log = array() ) {
                 $list[] = $extra;
             }
         }
+    }
+    // Trim label sets stored before duplicate handling existed (e.g. 1 box with 2 PDFs).
+    $trimmed = wcfh_collapse_label_set( $list, $order->get_meta( '_apc_parcel_count' ) );
+    if ( count( $trimmed ) < count( $list ) ) {
+        $order->delete_meta_data( '_apc_label_extra' );
+        wcfh_store_label_set( $order, $trimmed );
+        $order->save();
+        $list = $trimmed;
     }
     return $list;
 }
@@ -3316,7 +3324,8 @@ function wcfh_render_dashboard_page() {
             $pinned_orders[ $pin_order->get_id() ] = $pin_order;
         }
     }
-    foreach ( wcfh_get_manual_pinned_ids() as $manual_id ) {
+    // Orders just labelled are always pinned, whatever their WooCommerce status.
+    foreach ( array_merge( $just_booked_ids, wcfh_get_manual_pinned_ids() ) as $manual_id ) {
         $manual_order = isset( $pinned_orders[ $manual_id ] ) ? null : wc_get_order( $manual_id );
         if ( $manual_order && ! is_a( $manual_order, 'WC_Order_Refund' ) ) {
             $pinned_orders[ $manual_id ] = $manual_order;
