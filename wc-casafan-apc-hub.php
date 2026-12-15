@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.23
+ * Version: 2.38.24
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.23';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.24';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1082,6 +1082,21 @@ function wcfh_extract_all_labels_from_response( $data, $raw_body ) {
     return $found;
 }
 
+// Describes a JSON response's structure (keys and value types/lengths, no label data) for diagnostics.
+function wcfh_label_response_shape( $data, $depth = 0 ) {
+    if ( ! is_array( $data ) ) {
+        return is_string( $data ) ? 'str' . strlen( $data ) : gettype( $data );
+    }
+    if ( $depth > 4 ) {
+        return '...';
+    }
+    $out = array();
+    foreach ( array_slice( $data, 0, 8, true ) as $k => $v ) {
+        $out[ $k ] = wcfh_label_response_shape( $v, $depth + 1 );
+    }
+    return $out;
+}
+
 // Saves the first label as the main PDF and any further parcel labels as extras.
 function wcfh_store_label_set( $order, $labels ) {
     if ( empty( $labels ) ) {
@@ -1103,9 +1118,9 @@ function wcfh_store_label_set( $order, $labels ) {
 // Returns every parcel label PDF (base64) for an order: the main label plus any extras.
 function wcfh_get_order_pdf_base64_list( $order, &$debug_log = array() ) {
     // A multi-box order cached with a single label may predate extra-label support: refetch once from APC.
-    if ( absint( $order->get_meta( '_apc_parcel_count' ) ) > 1 && (string) $order->get_meta( '_apc_label_extra' ) === '' && (string) $order->get_meta( '_apc_label_refetched' ) === '' ) {
+    if ( absint( $order->get_meta( '_apc_parcel_count' ) ) > 1 && (string) $order->get_meta( '_apc_label_extra' ) === '' && (string) $order->get_meta( '_apc_label_refetched2' ) === '' ) {
         $order->delete_meta_data( '_apc_label_base64' );
-        $order->update_meta_data( '_apc_label_refetched', '1' );
+        $order->update_meta_data( '_apc_label_refetched2', '1' );
         $order->save();
     }
     $first = wcfh_get_order_pdf_base64( $order, $debug_log );
@@ -1196,6 +1211,13 @@ function wcfh_get_order_pdf_base64( $order, &$debug_log = array() ) {
             $json       = json_decode( $body, true );
             $all_labels = wcfh_extract_all_labels_from_response( $json, $body );
             if ( ! empty( $all_labels ) ) {
+                $diag = array();
+                foreach ( $all_labels as $lbl ) {
+                    $pdf    = base64_decode( $lbl, true );
+                    $diag[] = round( strlen( (string) $pdf ) / 1024 ) . 'KB/' . preg_match_all( '/\/Type\s*\/Page[^s]/', (string) $pdf ) . 'pg';
+                }
+                $shape = is_array( $json ) ? wp_json_encode( wcfh_label_response_shape( $json ) ) : 'non-JSON';
+                $order->add_order_note( 'APC label fetch (' . preg_replace( '/^https?:\/\/[^\/]+/', '', $url ) . '): ' . count( $all_labels ) . ' PDF(s) [' . implode( ', ', $diag ) . '] boxes booked: ' . absint( $order->get_meta( '_apc_parcel_count' ) ) . '. Response shape: ' . substr( $shape, 0, 600 ) );
                 wcfh_store_label_set( $order, $all_labels );
                 $order->save();
                 return $all_labels[0];
