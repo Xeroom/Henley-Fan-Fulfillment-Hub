@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.1
+ * Version: 2.38.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.2';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3035,8 +3035,8 @@ function wcfh_render_dashboard_page() {
                         <td id="cb" class="manage-column column-cb check-column">
                             <input id="cb-select-all-1" type="checkbox">
                         </td>
-                        <th style="width: 62px;">Order #</th>
-                        <th style="width: 80px;">Date</th>
+                        <th style="width: 58px;">Order #</th>
+                        <th style="width: 62px;">Date</th>
                         <th style="width: 115px;">Customer, Postcode &amp; Phone</th>
                         <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 125px;">Label Instructions</th>
@@ -3044,7 +3044,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 75px;">Xero Inv #</th>
                         <th style="width: 45px;">Boxes</th>
                         <th style="width: 52px;">Total kg</th>
-                        <th style="width: 80px;">Label Date</th>
+                        <th style="width: 62px;">Label Date</th>
                         <th style="width: 100px;">Fulfillment Status</th>
                         <th style="width: 135px;">Details/Actions</th>
                     </tr>
@@ -3067,7 +3067,7 @@ function wcfh_render_dashboard_page() {
                                 $calc_weight  = 0;
 
                                 $date_created = $order->get_date_created();
-                                $date_display = $date_created ? $date_created->date( 'd M Y' ) : '—';
+                                $date_display = $date_created ? $date_created->date( 'd M y' ) : '—';
 
                                 $saved_xero = wcfh_get_order_invoice_number( $order );
                                 $sent_po           = $order->get_meta( '_casafan_po_number' );
@@ -3200,7 +3200,7 @@ function wcfh_render_dashboard_page() {
                                            style="width: 100%;"
                                            title="Total shipment weight in kg (defaults to 8kg per item)" />
                                 </td>
-                                <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M Y', $label_date_ts ) ) : '—'; ?></td>
+                                <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M y', $label_date_ts ) ) : '—'; ?></td>
                                 <td class="wcfh-fulfillment-flag-cell">
                                     <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
                                 </td>
