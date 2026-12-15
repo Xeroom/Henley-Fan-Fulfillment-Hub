@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.21
+ * Version: 2.38.22
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.21';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.22';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1087,6 +1087,11 @@ function wcfh_store_label_set( $order, $labels ) {
     if ( empty( $labels ) ) {
         return;
     }
+    // Never replace a stored multi-label set with a smaller one (APC endpoints can return just one label).
+    $existing = json_decode( (string) $order->get_meta( '_apc_label_extra' ), true );
+    if ( is_array( $existing ) && count( $existing ) + 1 > count( $labels ) ) {
+        return;
+    }
     $order->update_meta_data( '_apc_label_base64', $labels[0] );
     if ( count( $labels ) > 1 ) {
         $order->update_meta_data( '_apc_label_extra', wp_json_encode( array_slice( $labels, 1 ) ) );
@@ -1182,8 +1187,10 @@ function wcfh_get_order_pdf_base64( $order, &$debug_log = array() ) {
         if ( $code >= 200 && $code < 300 && ! empty( $body ) ) {
             if ( strpos( $body, '%PDF' ) === 0 ) {
                 $b64 = base64_encode( $body );
-                $order->update_meta_data( '_apc_label_base64', $b64 );
-                $order->save();
+                if ( (string) $order->get_meta( '_apc_label_extra' ) === '' ) {
+                    $order->update_meta_data( '_apc_label_base64', $b64 );
+                    $order->save();
+                }
                 return $b64;
             }
             $json       = json_decode( $body, true );
