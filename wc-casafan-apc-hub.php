@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.0
+ * Version: 2.38.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.3';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3022,24 +3022,31 @@ function wcfh_render_dashboard_page() {
                 <?php endif; ?>
             </p>
             <div style="overflow-x:auto;">
-            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1400px;">
+            <style>
+                .wcfh-orders-table th, .wcfh-orders-table td { padding:5px 6px; font-size:12px; line-height:1.35; }
+                .wcfh-orders-table thead th { font-size:12px; }
+                .wcfh-orders-table td input[type="text"], .wcfh-orders-table td input[type="number"], .wcfh-orders-table td textarea { font-size:12px; line-height:1.3; min-height:26px; padding:2px 5px; }
+                .wcfh-orders-table td textarea { min-height:44px; }
+                .wcfh-orders-table td .button { font-size:11px; min-height:24px; line-height:1.8; padding:0 6px; }
+            </style>
+            <table class="wp-list-table widefat fixed striped table-view-list wcfh-orders-table" style="min-width:1200px;">
                 <thead>
                     <tr>
                         <td id="cb" class="manage-column column-cb check-column">
                             <input id="cb-select-all-1" type="checkbox">
                         </td>
-                        <th style="width: 62px;">Order #</th>
-                        <th style="width: 80px;">Date</th>
-                        <th style="width: 130px;">Customer, Postcode &amp; Phone</th>
-                        <th style="width: 300px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
-                        <th style="width: 140px;">Label Instructions</th>
-                        <th style="width: 85px;">Casafan PO</th>
-                        <th style="width: 80px;">Xero Inv #</th>
-                        <th style="width: 50px;">Boxes</th>
-                        <th style="width: 60px;">Total kg</th>
-                        <th style="width: 80px;">Label Date</th>
-                        <th style="width: 110px;">Fulfillment Status</th>
-                        <th style="width: 150px;">Details/Actions</th>
+                        <th style="width: 58px;">Order #</th>
+                        <th style="width: 62px;">Date</th>
+                        <th style="width: 115px;">Customer, Postcode &amp; Phone</th>
+                        <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
+                        <th style="width: 125px;">Label Instructions</th>
+                        <th style="width: 75px;">Casafan PO</th>
+                        <th style="width: 75px;">Xero Inv #</th>
+                        <th style="width: 45px;">Boxes</th>
+                        <th style="width: 52px;">Total kg</th>
+                        <th style="width: 62px;">Label Date</th>
+                        <th style="width: 100px;">Fulfillment Status</th>
+                        <th style="width: 135px;">Details/Actions</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -3060,7 +3067,7 @@ function wcfh_render_dashboard_page() {
                                 $calc_weight  = 0;
 
                                 $date_created = $order->get_date_created();
-                                $date_display = $date_created ? $date_created->date( 'd M Y' ) : '—';
+                                $date_display = $date_created ? $date_created->date( 'd M y' ) : '—';
 
                                 $saved_xero = wcfh_get_order_invoice_number( $order );
                                 $sent_po           = $order->get_meta( '_casafan_po_number' );
@@ -3141,13 +3148,12 @@ function wcfh_render_dashboard_page() {
                                     <span style="color: #555;"><?php echo esc_html( $postcode ); ?></span>
                                     <?php $contact_phone = wcfh_get_apc_contact_phone( $order, false ); ?>
                                     <?php if ( $contact_phone !== '' ) : ?><br><span style="color: #555;">📞 <?php echo esc_html( $contact_phone ); ?></span><?php endif; ?>
+                                    <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
+                                    <br>
+                                    <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" style="margin-top:6px;" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
                                 </td>
                                 <td>
-                                    <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
-                                    <div style="display:flex;align-items:flex-start;gap:8px;justify-content:space-between;">
-                                    <div><?php echo implode( '<br>', $items_html ); ?></div>
-                                    <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" style="margin-top:2px;flex:none;" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
-                                    </div>
+                                    <?php echo implode( '<br>', $items_html ); ?>
                                     <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]" class="wcfh-dn-note-field" style="display:none;"><?php echo esc_textarea( $saved_dn_note ); ?></textarea>
                                     <div class="wcfh-dn-note-display" style="<?php echo $saved_dn_note === '' ? 'display:none;' : ''; ?>background:#fff6d6;border-left:4px solid #e0a800;padding:6px 10px;margin-top:6px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span><?php echo esc_html( $saved_dn_note ); ?></span></div>
                                 </td>
@@ -3193,7 +3199,7 @@ function wcfh_render_dashboard_page() {
                                            style="width: 100%;"
                                            title="Total shipment weight in kg (defaults to 8kg per item)" />
                                 </td>
-                                <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M Y', $label_date_ts ) ) : '—'; ?></td>
+                                <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M y', $label_date_ts ) ) : '—'; ?></td>
                                 <td class="wcfh-fulfillment-flag-cell">
                                     <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
                                 </td>
@@ -3549,7 +3555,7 @@ function wcfh_render_dashboard_page() {
                 const btn = e.target.closest('.wcfh-dn-note-btn');
                 if (!btn) return;
                 activeBtn = btn;
-                activeField = btn.closest('td').querySelector('.wcfh-dn-note-field');
+                activeField = btn.closest('tr').querySelector('.wcfh-dn-note-field');
                 title.textContent = 'Note to customer - Order #' + btn.getAttribute('data-order');
                 area.value = activeField ? activeField.value : '';
                 modal.classList.add('open');
@@ -3562,7 +3568,7 @@ function wcfh_render_dashboard_page() {
                 if (activeField && activeBtn) {
                     activeField.value = area.value.trim();
                     activeBtn.textContent = '📝 ' + (activeField.value !== '' ? 'Note ✓' : 'Note');
-                    const shown = activeBtn.closest('td').querySelector('.wcfh-dn-note-display');
+                    const shown = activeBtn.closest('tr').querySelector('.wcfh-dn-note-display');
                     if (shown) {
                         shown.querySelector('span').textContent = activeField.value;
                         shown.style.display = activeField.value !== '' ? '' : 'none';
