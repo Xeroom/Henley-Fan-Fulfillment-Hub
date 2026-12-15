@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.35.0
+ * Version: 2.35.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.35.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.35.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4374,6 +4374,7 @@ function wcfh_get_fulfillment_statuses() {
         'arrived'     => 'Order arrived at Office',
         'despatch'    => 'Despatch',
         'collected'   => 'Collected',
+        'completed'   => 'Complete',
     );
 }
 
@@ -4407,6 +4408,7 @@ function wcfh_get_fulfillment_flag_html( $status ) {
         'arrived'     => array( '#ede9fe', '#6d28d9' ),
         'despatch'    => array( '#d1fae5', '#047857' ),
         'collected'   => array( '#047857', '#ffffff' ),
+        'completed'   => array( '#1e293b', '#ffffff' ),
     );
     $statuses = wcfh_get_fulfillment_statuses();
     $status   = isset( $statuses[ $status ] ) ? $status : 'unprocessed';
@@ -4424,6 +4426,8 @@ function wcfh_get_fulfillment_flag_html( $status ) {
 function wcfh_complete_selected_orders( $order_ids ) {
     $completed = array();
     $skipped   = array();
+    $completed_ids = array();
+    $skipped_ids   = array();
     foreach ( $order_ids as $order_id ) {
         $order = wc_get_order( absint( $order_id ) );
         if ( ! $order ) {
@@ -4432,6 +4436,7 @@ function wcfh_complete_selected_orders( $order_ids ) {
         $label = '#' . $order->get_order_number();
         if ( $order->get_status() === 'completed' ) {
             $skipped[] = $label;
+            $skipped_ids[] = $order->get_id();
             continue;
         }
         $tracking_ref = (string) ( $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ) );
@@ -4447,12 +4452,15 @@ function wcfh_complete_selected_orders( $order_ids ) {
             ), 1 );
         }
         $order->update_meta_data( '_wcfh_manually_completed', current_time( 'mysql' ) );
-        wcfh_advance_fulfillment_status( $order, 'despatch' );
+        $order->update_meta_data( '_wcfh_fulfillment_status', 'completed' );
         $order->add_order_note( 'Order marked Complete from the Fulfillment Hub (Complete Selected Orders).' );
         $order->update_status( 'completed', 'Completed via Fulfillment Hub.' );
         $order->save();
         $completed[] = $label;
+        $completed_ids[] = $order->get_id();
     }
+    // Keep the orders ticked and visible after the page reloads.
+    set_transient( 'wcfh_just_booked_ids_' . get_current_user_id(), array_merge( $completed_ids, $skipped_ids ), MINUTE_IN_SECONDS * 5 );
 
     if ( empty( $completed ) && empty( $skipped ) ) {
         return array( 'type' => 'error', 'message' => 'No valid orders were selected.' );
