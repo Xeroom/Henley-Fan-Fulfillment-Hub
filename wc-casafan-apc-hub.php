@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.36.1
+ * Version: 2.37.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.36.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.37.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2999,24 +2999,24 @@ function wcfh_render_dashboard_page() {
                 <?php endif; ?>
             </p>
             <div style="overflow-x:auto;">
-            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1800px;">
+            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1400px;">
                 <thead>
                     <tr>
                         <td id="cb" class="manage-column column-cb check-column">
                             <input id="cb-select-all-1" type="checkbox">
                         </td>
-                        <th style="width: 75px;">Order #</th>
-                        <th style="width: 110px;">Date</th>
-                        <th style="width: 100px;">Label Date</th>
-                        <th style="width: 150px;">Customer, Postcode &amp; Phone</th>
-                        <th style="width: 400px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
-                        <th style="width: 185px;">Label Instructions</th>
-                        <th style="width: 100px;">Casafan PO</th>
-                        <th style="width: 95px;">Xero Inv #</th>
-                        <th style="width: 60px;">Boxes</th>
-                        <th style="width: 75px;">Total kg</th>
-                        <th style="width: 150px;">Fulfillment Status</th>
-                        <th style="width: 185px;">Details/Actions</th>
+                        <th style="width: 62px;">Order #</th>
+                        <th style="width: 80px;">Date</th>
+                        <th style="width: 130px;">Customer, Postcode &amp; Phone</th>
+                        <th style="width: 300px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
+                        <th style="width: 140px;">Label Instructions</th>
+                        <th style="width: 85px;">Casafan PO</th>
+                        <th style="width: 80px;">Xero Inv #</th>
+                        <th style="width: 50px;">Boxes</th>
+                        <th style="width: 60px;">Total kg</th>
+                        <th style="width: 80px;">Label Date</th>
+                        <th style="width: 110px;">Fulfillment Status</th>
+                        <th style="width: 150px;">Details/Actions</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -3113,7 +3113,6 @@ function wcfh_render_dashboard_page() {
                                     <span class="wcfh-wc-status-label" style="font-size:11px; color:#666; text-transform:capitalize;"><?php echo esc_html( $order->get_status() ); ?></span>
                                 </td>
                                 <td><?php echo esc_html( $date_display ); ?></td>
-                                <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M Y', $label_date_ts ) ) : '—'; ?></td>
                                 <td>
                                     <strong><?php echo esc_html( $customer_name ); ?></strong><br>
                                     <span style="color: #555;"><?php echo esc_html( $postcode ); ?></span>
@@ -3171,6 +3170,7 @@ function wcfh_render_dashboard_page() {
                                            style="width: 100%;"
                                            title="Total shipment weight in kg (defaults to 8kg per item)" />
                                 </td>
+                                <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M Y', $label_date_ts ) ) : '—'; ?></td>
                                 <td class="wcfh-fulfillment-flag-cell">
                                     <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
                                 </td>
