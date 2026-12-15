@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.39.1
+ * Version: 2.39.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -127,6 +127,14 @@ function wcfh_diag_run( $term ) {
     $statuses      = array_keys( wc_get_order_statuses() );
     $steps         = array();
     $sample        = array();
+    $steps['boot'] = array(
+        'label'   => 'Time this admin page took to load before the diagnostics started (WordPress core + all plugins)',
+        'secs'    => microtime( true ) - (float) ( $_SERVER['REQUEST_TIME_FLOAT'] ?? microtime( true ) ),
+        'queries' => $wpdb->num_queries,
+        'rows'    => null,
+        'mem'     => memory_get_usage(),
+        'note'    => '',
+    );
 
     $steps['list'] = wcfh_diag_step( 'Dashboard list (25 newest processing/completed/on-hold orders)', function() use ( &$sample ) {
         $sample = wc_get_orders( array( 'type' => 'shop_order', 'status' => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ), 'limit' => 25, 'orderby' => 'date', 'order' => 'DESC' ) );
@@ -179,6 +187,31 @@ function wcfh_diag_run( $term ) {
         return array_merge( wcfh_filter_orders_by_search( $recent, $term ), wcfh_filter_orders_by_search( $today, $term ) );
     } );
 
+    $render_page = function( $search ) {
+        $key  = 'wcfh_just_booked_ids_' . get_current_user_id();
+        $keep = get_transient( $key );
+        $old  = $_GET;
+        $_GET['s_order'] = $search;
+        $_GET['view']    = 'processing';
+        ob_start();
+        try {
+            wcfh_render_dashboard_page();
+        } finally {
+            $html = ob_get_clean();
+            $_GET = $old;
+            if ( $keep !== false ) {
+                set_transient( $key, $keep, HOUR_IN_SECONDS );
+            }
+        }
+        return strlen( (string) $html );
+    };
+    $steps['page_default'] = wcfh_diag_step( 'Rendering the real Hub page, no search (rows column = HTML bytes)', function() use ( $render_page ) {
+        return $render_page( '' );
+    } );
+    $steps['page_search'] = wcfh_diag_step( 'Rendering the real Hub page for this search (rows column = HTML bytes)', function() use ( $render_page, $term ) {
+        return $render_page( $term );
+    } );
+
     $slow = array();
     foreach ( (array) $wpdb->queries as $q ) {
         $slow[] = array( 'secs' => (float) $q[1], 'sql' => (string) $q[0], 'caller' => (string) $q[2] );
@@ -202,6 +235,12 @@ function wcfh_diag_recommendations( $env, $run ) {
     }
     if ( $steps['search_filter']['secs'] > 1 || $steps['render']['secs'] > 1 ) {
         $recs[] = 'Loading each order\'s items, products and meta in PHP is slow (' . round( $steps['search_filter']['secs'], 2 ) . 's to filter search results, ' . round( $steps['render']['secs'], 2 ) . 's to read 25 rows). Fix: store the searchable text (name, postcode, SKUs, PO, invoice, consignment) once per order in the index table and filter in SQL instead of in PHP.';
+    }
+    if ( $steps['boot']['secs'] > 1.5 ) {
+        $recs[] = 'WordPress core and the other plugins take ' . round( $steps['boot']['secs'], 2 ) . 's to load before the Hub even starts, so most of the wait is not Hub code. Try disabling plugins one at a time (or use Query Monitor) to find the heaviest.';
+    }
+    if ( $steps['page_default']['secs'] > 1 || $steps['page_search']['secs'] > 1 ) {
+        $recs[] = 'Rendering the Hub page itself takes ' . round( $steps['page_default']['secs'], 2 ) . 's (no search) / ' . round( $steps['page_search']['secs'], 2 ) . 's (search). This is Hub code and can be optimised.';
     }
     if ( $steps['today']['secs'] > 1 ) {
         $recs[] = 'The "labelled today" pinned list takes ' . round( $steps['today']['secs'], 2 ) . 's per uncached load and also runs on every search. Fix: read it from the index table by booked_at.';
@@ -319,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.2';
 }
 
 function wcfh_get_saved_github_token() {
