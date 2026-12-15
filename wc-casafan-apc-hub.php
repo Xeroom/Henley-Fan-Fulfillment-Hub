@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.8
+ * Version: 2.38.9
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.8';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.9';
 }
 
 function wcfh_get_saved_github_token() {
@@ -751,138 +751,54 @@ function wcfh_handle_import_po_csv() {
     if ( $tmp === '' || ! is_uploaded_file( $tmp ) ) {
         $finish( 'error', 'No CSV file was uploaded.' );
     }
-    $handle = fopen( $tmp, 'r' );
-    $header = $handle ? fgetcsv( $handle ) : false;
+    $raw = (string) file_get_contents( $tmp );
+    if ( strncmp( $raw, "\xFF\xFE", 2 ) === 0 || strncmp( $raw, "\xFE\xFF", 2 ) === 0 ) {
+        $raw = mb_convert_encoding( $raw, 'UTF-8', 'UTF-16' );
+    }
+    $raw = preg_replace( '/^\xEF\xBB\xBF/', '', $raw );
+    if ( trim( $raw ) === '' || strncmp( $raw, 'PK', 2 ) === 0 ) {
+        $finish( 'error', 'The file is empty or not a CSV (Excel .xlsx files are not supported). In Excel use File > Save As > CSV, then upload that.' );
+    }
+    $first_line = strtok( $raw, "\r\n" );
+    $delimiter  = ',';
+    foreach ( array( ';', "\t" ) as $candidate ) {
+        if ( substr_count( $first_line, $candidate ) > substr_count( $first_line, $delimiter ) ) {
+            $delimiter = $candidate;
+        }
+    }
+    $handle = fopen( 'php://temp', 'r+' );
+    fwrite( $handle, $raw );
+    rewind( $handle );
+    $header = fgetcsv( $handle, 0, $delimiter );
     if ( ! $header ) {
         $finish( 'error', 'The file is empty or not a valid CSV. Save the spreadsheet as CSV and try again.' );
     }
-    $header[0] = preg_replace( '/^\xEF\xBB\xBF/', '', (string) $header[0] );
-    $order_col = $po_col = $xero_col = null;
-    foreach ( $header as $index => $name ) {
-        $name = strtolower( trim( (string) $name ) );
-        if ( $order_col === null && preg_match( '/order/', $name ) ) {
-            $order_col = $index;
-        } elseif ( $xero_col === null && preg_match( '/xero|inv/', $name ) ) {
-            $xero_col = $index;
-        } elseif ( $po_col === null && preg_match( '/\bpo\b|purchase/', $name ) ) {
-            $po_col = $index;
-        }
-    }
-    if ( $order_col === null || $po_col === null ) {
-        $finish( 'error', 'Could not find the columns. The header row needs an "Order #" column and a "PO" column.' );
-    }
-
-    $updated  = 0;
-    $missing  = array();
-    while ( ( $row = fgetcsv( $handle ) ) !== false ) {
-        $order_ref = trim( ltrim( trim( (string) ( $row[ $order_col ] ?? '' ) ), '#' ) );
-        $po        = sanitize_text_field( trim( (string) ( $row[ $po_col ] ?? '' ) ) );
-        if ( $order_ref === '' || $po === '' ) {
-            continue;
-        }
-        $order = ctype_digit( $order_ref ) ? wc_get_order( absint( $order_ref ) ) : null;
-        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
-            $matches = wc_get_orders( array( 'limit' => 1, 'meta_key' => '_order_number', 'meta_value' => $order_ref ) );
-            $order   = ! empty( $matches ) ? $matches[0] : null;
-        }
-        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
-            $missing[] = $order_ref;
-            continue;
-        }
-        if ( ! preg_match( '/^(?:Casafan\s*)?PO/i', $po ) ) {
-            $po = 'Casafan PO ' . $po;
-        }
-        $order->update_meta_data( '_casafan_po_number', $po );
-        if ( $xero_col !== null && trim( (string) ( $row[ $xero_col ] ?? '' ) ) !== '' ) {
-            $order->update_meta_data( '_xero_invoice_number', sanitize_text_field( trim( $row[ $xero_col ] ) ) );
-        }
-        $order->add_order_note( sprintf( 'PO number %s imported from CSV.', $po ) );
-        $order->save();
-        $updated++;
-    }
-    fclose( $handle );
-
-    $message = sprintf( 'Imported PO numbers for %d order(s).', $updated );
-    if ( ! empty( $missing ) ) {
-        $message .= '<br>Orders not found: ' . esc_html( implode( ', ', array_slice( $missing, 0, 30 ) ) ) . ( count( $missing ) > 30 ? ' ...' : '' );
-    }
-    $finish( ! empty( $missing ) || $updated === 0 ? 'warning' : 'success', $message );
-}
-
-// Finds orders whose Xero invoice number equals $invoice, tolerating prefixes such as "INV-" and leading zeros.
-function wcfh_find_orders_by_xero_invoice( $invoice ) {
-    global $wpdb;
-    $invoice = trim( $invoice );
-    $pattern = '/^(?:INV[-\s]*)?0*' . preg_quote( ltrim( $invoice, '0' ), '/' ) . '$/i';
-    $like    = '%' . $wpdb->esc_like( ltrim( $invoice, '0' ) ) . '%';
-    $ids     = array();
-    $ids     = array_merge( $ids, (array) $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'shop_order' AND post_content LIKE %s LIMIT 200", $like ) ) );
-    foreach ( array( '_xero_invoice_number', '_wc_xero_invoice_id' ) as $key ) {
-        $rows = wc_get_orders( array(
-            'type'       => 'shop_order',
-            'status'     => array_keys( wc_get_order_statuses() ),
-            'limit'      => 200,
-            'return'     => 'ids',
-            'meta_query' => array( array( 'key' => $key, 'value' => ltrim( $invoice, '0' ), 'compare' => 'LIKE' ) ),
-        ) );
-        $ids = array_merge( $ids, (array) $rows );
-    }
-    $found = array();
-    foreach ( array_unique( array_map( 'absint', $ids ) ) as $id ) {
-        $order = wc_get_order( $id );
-        if ( $order && ! is_a( $order, 'WC_Order_Refund' ) && preg_match( $pattern, wcfh_get_order_invoice_number( $order ) ) ) {
-            $found[] = $order;
-        }
-    }
-    return $found;
-}
-
-add_action( 'admin_post_wcfh_import_po_by_xero_csv', 'wcfh_handle_import_po_by_xero_csv' );
-function wcfh_handle_import_po_by_xero_csv() {
-    if ( ! current_user_can( 'manage_woocommerce' ) || ! class_exists( 'WooCommerce' ) ) {
-        wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
-    }
-    check_admin_referer( 'wcfh_import_po_by_xero_csv' );
-
-    $finish = function( $type, $message ) {
-        set_transient( 'wcfh_po_import_' . get_current_user_id(), array( 'type' => $type, 'message' => $message ), 300 );
-        wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-settings' ) );
-        exit;
-    };
-
-    $tmp = isset( $_FILES['po_csv']['tmp_name'] ) ? $_FILES['po_csv']['tmp_name'] : '';
-    if ( $tmp === '' || ! is_uploaded_file( $tmp ) ) {
-        $finish( 'error', 'No CSV file was uploaded.' );
-    }
-    $handle = fopen( $tmp, 'r' );
-    $header = $handle ? fgetcsv( $handle ) : false;
-    if ( ! $header ) {
-        $finish( 'error', 'The file is empty or not a valid CSV. Save the spreadsheet as CSV and try again.' );
-    }
-    $header[0] = preg_replace( '/^\xEF\xBB\xBF/', '', (string) $header[0] );
     $po_col = $xero_col = null;
     foreach ( $header as $index => $name ) {
         $name = strtolower( trim( (string) $name ) );
         if ( $xero_col === null && preg_match( '/xero|inv/', $name ) ) {
             $xero_col = $index;
-        } elseif ( $po_col === null && preg_match( '/\bpo\b|purchase/', $name ) ) {
+        } elseif ( $po_col === null && preg_match( '/po\b|purchase/', $name ) ) {
             $po_col = $index;
         }
     }
     if ( $xero_col === null || $po_col === null ) {
-        $finish( 'error', 'Could not find the columns. The header row needs a "Casa PO" column and a "Xero Invoice" column.' );
+        $finish( 'error', 'Could not find the columns. Headers seen: ' . esc_html( implode( ' | ', array_map( 'trim', $header ) ) ) . '. The header row needs a "Casa PO" column and a "Xero Invoice" column.' );
     }
 
     $pairs = array();
-    while ( ( $row = fgetcsv( $handle ) ) !== false ) {
+    $rows_read = 0;
+    while ( ( $row = fgetcsv( $handle, 0, $delimiter ) ) !== false ) {
         $invoice = sanitize_text_field( trim( (string) ( $row[ $xero_col ] ?? '' ) ) );
         $po      = sanitize_text_field( trim( (string) ( $row[ $po_col ] ?? '' ) ) );
         if ( $invoice === '' || $po === '' ) {
             continue;
         }
-        $pairs[ ltrim( strtoupper( preg_replace( '/^INV[-\s]*/i', '', $invoice ) ), '0' ) ][] = array( $invoice, $po );
+        $rows_read++;
+        $pairs[ wcfh_normalize_invoice_key( $invoice ) ][] = array( $invoice, $po );
     }
     fclose( $handle );
+    $invoice_map = wcfh_build_xero_invoice_map();
 
     $updated   = 0;
     $missing   = array();
@@ -895,7 +811,7 @@ function wcfh_handle_import_po_by_xero_csv() {
             continue;
         }
         $po      = $entries[0][1];
-        $matches = wcfh_find_orders_by_xero_invoice( $invoice );
+        $matches = $invoice_map[ wcfh_normalize_invoice_key( $invoice ) ] ?? array();
         if ( empty( $matches ) ) {
             $missing[] = $invoice;
             continue;
@@ -904,7 +820,9 @@ function wcfh_handle_import_po_by_xero_csv() {
             $ambiguous[] = $invoice;
             continue;
         }
-        if ( ! preg_match( '/^(?:Casafan\s*)?PO/i', $po ) ) {
+        if ( preg_match( '/^PO\b/i', $po ) ) {
+            $po = 'Casafan ' . $po;
+        } elseif ( ! preg_match( '/^Casafan\s*PO/i', $po ) ) {
             $po = 'Casafan PO ' . $po;
         }
         $order = $matches[0];
@@ -917,7 +835,7 @@ function wcfh_handle_import_po_by_xero_csv() {
     $limit   = function( $list ) {
         return esc_html( implode( ', ', array_slice( $list, 0, 30 ) ) ) . ( count( $list ) > 30 ? ' ...' : '' );
     };
-    $message = sprintf( 'Imported PO numbers for %d order(s) by Xero invoice.', $updated );
+    $message = sprintf( 'Imported PO numbers for %d order(s) by Xero invoice (%d row(s) read from the file).', $updated, $rows_read );
     if ( ! empty( $missing ) ) {
         $message .= '<br>No order found for Xero invoice: ' . $limit( $missing );
     }
