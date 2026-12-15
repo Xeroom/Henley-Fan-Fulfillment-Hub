@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.0
+ * Version: 2.38.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3022,7 +3022,14 @@ function wcfh_render_dashboard_page() {
                 <?php endif; ?>
             </p>
             <div style="overflow-x:auto;">
-            <table class="wp-list-table widefat fixed striped table-view-list" style="min-width:1400px;">
+            <style>
+                .wcfh-orders-table th, .wcfh-orders-table td { padding:5px 6px; font-size:12px; line-height:1.35; }
+                .wcfh-orders-table thead th { font-size:12px; }
+                .wcfh-orders-table td input[type="text"], .wcfh-orders-table td input[type="number"], .wcfh-orders-table td textarea { font-size:12px; line-height:1.3; min-height:26px; padding:2px 5px; }
+                .wcfh-orders-table td textarea { min-height:44px; }
+                .wcfh-orders-table td .button { font-size:11px; min-height:24px; line-height:1.8; padding:0 6px; }
+            </style>
+            <table class="wp-list-table widefat fixed striped table-view-list wcfh-orders-table" style="min-width:1200px;">
                 <thead>
                     <tr>
                         <td id="cb" class="manage-column column-cb check-column">
@@ -3030,16 +3037,16 @@ function wcfh_render_dashboard_page() {
                         </td>
                         <th style="width: 62px;">Order #</th>
                         <th style="width: 80px;">Date</th>
-                        <th style="width: 130px;">Customer, Postcode &amp; Phone</th>
-                        <th style="width: 300px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
-                        <th style="width: 140px;">Label Instructions</th>
-                        <th style="width: 85px;">Casafan PO</th>
-                        <th style="width: 80px;">Xero Inv #</th>
-                        <th style="width: 50px;">Boxes</th>
-                        <th style="width: 60px;">Total kg</th>
+                        <th style="width: 115px;">Customer, Postcode &amp; Phone</th>
+                        <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
+                        <th style="width: 125px;">Label Instructions</th>
+                        <th style="width: 75px;">Casafan PO</th>
+                        <th style="width: 75px;">Xero Inv #</th>
+                        <th style="width: 45px;">Boxes</th>
+                        <th style="width: 52px;">Total kg</th>
                         <th style="width: 80px;">Label Date</th>
-                        <th style="width: 110px;">Fulfillment Status</th>
-                        <th style="width: 150px;">Details/Actions</th>
+                        <th style="width: 100px;">Fulfillment Status</th>
+                        <th style="width: 135px;">Details/Actions</th>
                     </tr>
                 </thead>
                 <tbody>
