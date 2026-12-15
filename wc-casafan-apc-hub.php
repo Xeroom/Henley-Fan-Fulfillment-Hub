@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.36.0
+ * Version: 2.36.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.36.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.36.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2836,9 +2836,9 @@ function wcfh_render_dashboard_page() {
                 .wcfh-dest-group { display:inline-flex; gap:6px; }
                 .wcfh-dest input { position:absolute; opacity:0; pointer-events:none; }
                 .wcfh-dest span { display:inline-block; padding:3px 10px; font-size:12px; line-height:1.5; border:1px solid #8c8f94; border-radius:4px; background:#fff; cursor:pointer; font-weight:500; }
-                .wcfh-btn-row { display:grid; grid-template-columns:repeat(auto-fill,235px); justify-content:start; gap:8px; margin-bottom:8px; align-items:start; }
-                .wcfh-btn-row.wcfh-btn-cols { grid-template-columns:repeat(2,235px); grid-template-rows:repeat(3,auto); grid-auto-flow:column; }
-                .wcfh-btn-row .button { width:100%; text-align:center; box-sizing:border-box; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:2.15384615; min-height:30px; }
+                .wcfh-btn-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:6px; margin-bottom:8px; align-items:stretch; }
+                .wcfh-btn-row.wcfh-btn-cols { grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:repeat(3,auto); grid-auto-flow:column; }
+                .wcfh-btn-row .button { width:100%; text-align:center; box-sizing:border-box; white-space:normal; overflow-wrap:anywhere; font-size:12px; line-height:1.3; min-height:30px; padding:4px 6px; display:flex; align-items:center; justify-content:center; margin:0; }
                 .wcfh-dest input:checked + span { background:#0d4a2a; border-color:#0d4a2a; color:#fff; }
                 .wcfh-dest input:focus-visible + span { outline:2px solid #2271b1; outline-offset:2px; }
                 .wcfh-note-modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100000; align-items:center; justify-content:center; }
