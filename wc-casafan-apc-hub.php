@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.25
+ * Version: 2.38.26
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.25';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.26';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1141,13 +1141,6 @@ function wcfh_store_label_set( $order, $labels ) {
 
 // Returns every parcel label PDF (base64) for an order: the main label plus any extras.
 function wcfh_get_order_pdf_base64_list( $order, &$debug_log = array() ) {
-    // A multi-box order cached with a single label may predate extra-label support: refetch once from APC.
-    if ( absint( $order->get_meta( '_apc_parcel_count' ) ) > 1 && (string) $order->get_meta( '_apc_label_refetched3' ) === '' ) {
-        $order->delete_meta_data( '_apc_label_base64' );
-        $order->delete_meta_data( '_apc_label_extra' );
-        $order->update_meta_data( '_apc_label_refetched3', '1' );
-        $order->save();
-    }
     $first = wcfh_get_order_pdf_base64( $order, $debug_log );
     if ( $first === '' ) {
         return array();
@@ -1166,6 +1159,13 @@ function wcfh_get_order_pdf_base64_list( $order, &$debug_log = array() ) {
 
 // Helper: Fetch & Cache Single Order Zebra PDF Base64 from APC Hypaship
 function wcfh_get_order_pdf_base64( $order, &$debug_log = array() ) {
+    // A multi-box order cached with a single label may hold stale or partial labels: refetch once from APC.
+    if ( absint( $order->get_meta( '_apc_parcel_count' ) ) > 1 && (string) $order->get_meta( '_apc_label_refetched3' ) === '' ) {
+        $order->delete_meta_data( '_apc_label_base64' );
+        $order->delete_meta_data( '_apc_label_extra' );
+        $order->update_meta_data( '_apc_label_refetched3', '1' );
+        $order->save();
+    }
     $cached = (string) $order->get_meta( '_apc_label_base64' );
     if ( strlen( $cached ) > 200 ) {
         $clean_cached = preg_replace( '/^data:application\/pdf;base64,/i', '', trim( $cached ) );
