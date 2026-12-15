@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.37.0
+ * Version: 2.38.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.37.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2787,6 +2787,29 @@ function wcfh_render_dashboard_page() {
         <h1 class="wp-heading-inline">
             Henley Fan Fulfillment Hub
             <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_force_hub_update' ), 'wcfh_check_install_hub_update' ) ); ?>" class="page-title-action">🔄 Check &amp; Install Hub Update (v<?php echo esc_html( wcfh_get_installed_plugin_version() ); ?>)</a>
+            <button type="button" id="wcfh-wide-toggle" class="page-title-action" aria-pressed="false">⛶ Hide WP menu (wide view)</button>
+            <style>
+                body.wcfh-wide #adminmenumain { display:none; }
+                body.wcfh-wide #wpcontent, body.wcfh-wide #wpfooter { margin-left:0; }
+            </style>
+            <script>
+            (function() {
+                const btn = document.getElementById('wcfh-wide-toggle');
+                const apply = function(on) {
+                    document.body.classList.toggle('wcfh-wide', on);
+                    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+                    btn.textContent = on ? '⛶ Show WP menu' : '⛶ Hide WP menu (wide view)';
+                };
+                let on = false;
+                try { on = localStorage.getItem('wcfhWide') === '1'; } catch (e) {}
+                apply(on);
+                btn.addEventListener('click', function() {
+                    on = !on;
+                    try { localStorage.setItem('wcfhWide', on ? '1' : '0'); } catch (e) {}
+                    apply(on);
+                });
+            })();
+            </script>
         </h1>
         <p><strong>How to use:</strong> Select orders below, then use the panels to send POs to Casafan, create and email APC labels, or send delivery notes to Despatch locations.</p>
 
