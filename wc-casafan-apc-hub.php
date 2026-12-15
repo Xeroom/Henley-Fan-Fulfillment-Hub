@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.39.3
+ * Version: 2.39.4
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.3';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.4';
 }
 
 function wcfh_get_saved_github_token() {
@@ -789,7 +789,7 @@ function wcfh_query_todays_labeled_orders() {
         'orderby'  => 'modified',
         'order'    => 'DESC',
     );
-    // Three simple single-condition queries: combining them in one OR/AND meta_query joined the meta table four times (~3s).
+    // Two simple single-condition queries: combining them in one OR/AND meta_query joined the meta table several times (~3s).
     $orders_booked_today = wc_get_orders( array_merge( $base_query, array(
         'meta_key'     => '_apc_booked_at',
         'meta_value'   => $today,
@@ -800,10 +800,7 @@ function wcfh_query_todays_labeled_orders() {
         'meta_value'   => $today_compact,
         'meta_compare' => 'LIKE',
     ) ) );
-    $orders_modified_today = wc_get_orders( array_merge( $base_query, array(
-        'date_modified' => '>=' . $today,
-    ) ) );
-    $orders = array_merge( $orders_booked_today, $orders_waybill_today, $orders_modified_today );
+    $orders = array_merge( $orders_booked_today, $orders_waybill_today );
 
     $labeled_orders = array();
     $seen_order_ids = array();
@@ -820,12 +817,11 @@ function wcfh_query_todays_labeled_orders() {
         }
 
         $booked_at         = (string) $order->get_meta( '_apc_booked_at' );
-        $date_modified     = $order->get_date_modified();
-        $modified_today    = $date_modified && $date_modified->date( 'Y-m-d' ) === $today;
         $booked_today      = strpos( $booked_at, $today ) === 0;
         $consignment_today = strpos( $consignment, $today_compact ) === 0;
 
-        if ( $booked_today || $consignment_today || $modified_today ) {
+        // Merely editing an already-labelled order today (PO, invoice, notes) must not pin it.
+        if ( $booked_today || $consignment_today ) {
             $labeled_orders[] = $order;
             $seen_order_ids[ $order_id ] = true;
         }
