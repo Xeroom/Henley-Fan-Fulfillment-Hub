@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.14
+ * Version: 2.38.15
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.14';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.15';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4191,6 +4191,26 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         $postcode     = $order->get_shipping_postcode() ?: $order->get_billing_postcode();
         $country      = $order->get_shipping_country() ?: 'GB';
 
+        // APC rejects blank required fields and values of 64+ characters, so fall back where data is missing.
+        $person_name = wcfh_apc_clean_text( $person_name, 34 );
+        if ( $person_name === '' ) {
+            $person_name = wcfh_apc_clean_text( $company_name, 34 );
+        }
+        if ( $person_name === '' ) {
+            $person_name = 'The Householder';
+        }
+        if ( trim( (string) $address_1 ) === '' ) {
+            $address_1 = $address_2;
+            $address_2 = '';
+        }
+        if ( trim( (string) $city ) === '' ) {
+            $city = $county ?: $address_2;
+        }
+        $contact_email = sanitize_email( (string) $order->get_billing_email() );
+        if ( $contact_email === '' || strlen( $contact_email ) > 60 ) {
+            $contact_email = sanitize_email( (string) get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) );
+        }
+
         $apc_order = array(
             'CollectionDate' => date( 'd/m/Y' ),
             'ServiceCode'    => $service,
@@ -4205,9 +4225,9 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 'CountryCode'  => $country,
                 'Instructions' => wcfh_apc_clean_text( $instructions, 100 ),
                 'Contact'      => array(
-                    'PersonName'  => wcfh_apc_clean_text( $person_name, 34 ),
+                    'PersonName'  => $person_name,
                     'PhoneNumber' => wcfh_apc_clean_text( wcfh_get_apc_contact_phone( $order ), 20 ),
-                    'Email'       => $order->get_billing_email(),
+                    'Email'       => $contact_email,
                 ),
             ),
             'ShipmentDetails' => array(
