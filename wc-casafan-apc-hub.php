@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.11
+ * Version: 2.38.12
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.11';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.12';
 }
 
 function wcfh_get_saved_github_token() {
@@ -871,7 +871,13 @@ function wcfh_handle_import_po_by_xero_csv() {
 
     $finish = function( $type, $message ) {
         set_transient( 'wcfh_po_import_' . get_current_user_id(), array( 'type' => $type, 'message' => $message ), 300 );
-        wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-settings' ) );
+        // Also show the result at the top of the Hub, where the PO column is visible.
+        set_transient(
+            'wcfh_update_notice_' . get_current_user_id(),
+            array( 'type' => $type, 'message' => wp_strip_all_tags( str_replace( '<br>', ' • ', $message ) ) ),
+            300
+        );
+        wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-hub' ) );
         exit;
     };
 
