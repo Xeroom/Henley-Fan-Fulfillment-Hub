@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.39.4
+ * Version: 2.39.5
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.4';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.5';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3128,6 +3128,23 @@ function wcfh_maybe_pin_add() {
     exit;
 }
 
+// Ticking an order adds it to today's pinned list for the current user (so it stays at the top after reloads).
+add_action( 'wp_ajax_wcfh_pin_order', 'wcfh_ajax_pin_order' );
+function wcfh_ajax_pin_order() {
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! check_ajax_referer( 'wcfh_pin_order', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
+    }
+    $order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+    $order    = $order_id ? wc_get_order( $order_id ) : null;
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
+    }
+    $ids   = wcfh_get_manual_pinned_ids();
+    $ids[] = $order_id;
+    update_user_meta( get_current_user_id(), 'wcfh_pinned_manual', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( array_unique( $ids ) ) ) );
+    wp_send_json_success();
+}
+
 // Clears the pinned "labelled today" list for the current user; orders labelled afterwards pin again.
 add_action( 'admin_init', 'wcfh_maybe_clear_pinned' );
 function wcfh_maybe_clear_pinned() {
@@ -3927,6 +3944,16 @@ function wcfh_render_dashboard_page() {
                 if (!value) { return; }
                 window.location.href = btn.getAttribute('data-url') + encodeURIComponent(value);
             };
+            const pinNonce = <?php echo wp_json_encode( wp_create_nonce( 'wcfh_pin_order' ) ); ?>;
+            document.addEventListener('change', function(e) {
+                const box = e.target;
+                if (!box || !box.matches || !box.matches('input[name="order_ids[]"]') || !box.checked) { return; }
+                const body = new URLSearchParams();
+                body.append('action', 'wcfh_pin_order');
+                body.append('nonce', pinNonce);
+                body.append('order_id', box.value);
+                fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, { method: 'POST', credentials: 'same-origin', body: body });
+            });
             const addTicked = document.getElementById('wcfh-pin-add-ticked');
             if (addTicked) {
                 addTicked.addEventListener('click', function() {
