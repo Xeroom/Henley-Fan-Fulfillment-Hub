@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.15
+ * Version: 2.38.16
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.15';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.16';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4241,16 +4241,23 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         );
 
         if ( $location['key'] === 'loc2' && isset( $location['collection']['address1'], $location['collection']['postcode'] ) && $location['collection']['address1'] !== '' && $location['collection']['postcode'] !== '' ) {
-            $collection = $location['collection'];
+            $collection      = $location['collection'];
+            $collection_name = wcfh_apc_clean_text( $collection['company'], 34 );
+            if ( $collection_name === '' ) {
+                $collection_name = wcfh_apc_clean_text( $location['name'], 34 );
+            }
+            $collection_city = wcfh_apc_clean_text( $collection['city'], 31 );
             $apc_order['Collection'] = array(
-                'CompanyName'  => wcfh_apc_clean_text( $collection['company'], 34 ),
+                'CompanyName'  => $collection_name,
                 'AddressLine1' => wcfh_apc_clean_text( $collection['address1'], 63 ),
-                'City'         => wcfh_apc_clean_text( $collection['city'], 31 ),
+                'City'         => $collection_city,
+                'County'       => $collection_city,
                 'PostalCode'   => strtoupper( wcfh_apc_clean_text( $collection['postcode'], 10 ) ),
                 'CountryCode'  => 'GB',
                 'Contact'      => array(
-                    'PersonName'  => wcfh_apc_clean_text( $collection['company'], 34 ),
+                    'PersonName'  => $collection_name,
                     'PhoneNumber' => wcfh_apc_clean_text( $collection['phone'], 20 ),
+                    'Email'       => sanitize_email( (string) get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) ),
                 ),
             );
         }
@@ -4303,7 +4310,13 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
 
             if ( ! empty( $error_msg ) && empty( $apc_order_id ) && empty( $waybill ) ) {
                 $order->add_order_note( 'APC rejected the booking: ' . $error_msg . ' | Sent: ' . wp_json_encode( $apc_order ) );
-                $results[] = sprintf( 'Order #%s: APC Rejected — %s', $order->get_order_number(), esc_html( $error_msg ) );
+                $blank_fields = array();
+                array_walk_recursive( $apc_order, function( $v, $k ) use ( &$blank_fields ) {
+                    if ( $v === '' && ! in_array( $k, array( 'AddressLine2', 'Instructions' ), true ) ) {
+                        $blank_fields[] = $k;
+                    }
+                } );
+                $results[] = sprintf( 'Order #%s: APC Rejected — %s%s', $order->get_order_number(), esc_html( $error_msg ), $blank_fields ? ' (blank in booking: ' . esc_html( implode( ', ', $blank_fields ) ) . ')' : '' );
                 continue;
             }
 
