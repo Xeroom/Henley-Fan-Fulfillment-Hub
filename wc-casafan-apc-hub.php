@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.39.0
+ * Version: 2.39.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -225,6 +225,7 @@ function wcfh_diag_recommendations( $env, $run ) {
 }
 
 function wcfh_render_diagnostics_page() {
+    global $wpdb;
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
         wp_die( 'Unauthorized.' );
     }
@@ -245,6 +246,13 @@ function wcfh_render_diagnostics_page() {
         echo '<h2>Server and database</h2><table class="widefat striped" style="max-width:900px"><tbody>';
         foreach ( $env as $k => $v ) {
             echo '<tr><th style="width:42%">' . esc_html( $k ) . '</th><td>' . esc_html( $v === null ? 'n/a' : (string) $v ) . '</td></tr>';
+        }
+        echo '</tbody></table>';
+
+        $big = $wpdb->get_results( "SELECT option_name, LENGTH(option_value) AS size FROM {$wpdb->options} WHERE autoload IN ('yes','on','auto','auto-on') ORDER BY size DESC LIMIT 10" );
+        echo '<h3>Largest autoloaded options</h3><table class="widefat striped" style="max-width:700px"><tbody>';
+        foreach ( (array) $big as $opt ) {
+            echo '<tr><td>' . esc_html( $opt->option_name ) . '</td><td>' . esc_html( round( $opt->size / 1024 ) ) . ' KB</td></tr>';
         }
         echo '</tbody></table>';
 
@@ -271,7 +279,6 @@ function wcfh_render_diagnostics_page() {
         }
         echo '</ol>';
 
-        global $wpdb;
         $table = $wpdb->prefix . 'wcfh_orders';
         echo '<h2>Proposed fast Hub table</h2>';
         echo '<p>One row per order holding everything the Hub shows and searches, kept up to date whenever an order is saved (plus a one-off backfill). The dashboard, search and pinned list would then be single indexed queries instead of loading hundreds of orders.</p>';
@@ -312,7 +319,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -723,16 +730,14 @@ add_action( 'woocommerce_after_order_object_save', function() {
 } );
 
 function wcfh_get_todays_labeled_orders( $server_search = '' ) {
-    if ( $server_search === '' ) {
-        $cached = get_transient( 'wcfh_today_labeled_ids' );
-        if ( is_array( $cached ) && $cached['day'] === current_time( 'Y-m-d' ) ) {
-            return array_values( array_filter( array_map( 'wc_get_order', $cached['ids'] ) ) );
-        }
-        $labeled = wcfh_query_todays_labeled_orders();
-        set_transient( 'wcfh_today_labeled_ids', array( 'day' => current_time( 'Y-m-d' ), 'ids' => array_map( function( $o ) { return $o->get_id(); }, $labeled ) ), 5 * MINUTE_IN_SECONDS );
-        return $labeled;
+    // Searches filter this list in PHP afterwards, so they can use the cached list too.
+    $cached = get_transient( 'wcfh_today_labeled_ids' );
+    if ( is_array( $cached ) && $cached['day'] === current_time( 'Y-m-d' ) ) {
+        return array_values( array_filter( array_map( 'wc_get_order', $cached['ids'] ) ) );
     }
-    return wcfh_query_todays_labeled_orders();
+    $labeled = wcfh_query_todays_labeled_orders();
+    set_transient( 'wcfh_today_labeled_ids', array( 'day' => current_time( 'Y-m-d' ), 'ids' => array_map( function( $o ) { return $o->get_id(); }, $labeled ) ), 5 * MINUTE_IN_SECONDS );
+    return $labeled;
 }
 
 function wcfh_query_todays_labeled_orders() {
@@ -745,29 +750,21 @@ function wcfh_query_todays_labeled_orders() {
         'orderby'  => 'modified',
         'order'    => 'DESC',
     );
-    $active_meta_query = array(
-        'relation' => 'OR',
-        array( 'key' => '_apc_consignment_number', 'value' => '', 'compare' => '!=' ),
-        array( 'key' => '_apc_order_id', 'value' => '', 'compare' => '!=' ),
-    );
-    $today_meta_query  = array(
-        'relation' => 'AND',
-        $active_meta_query,
-        array(
-            'relation' => 'OR',
-            array( 'key' => '_apc_booked_at', 'value' => $today, 'compare' => 'LIKE' ),
-            array( 'key' => '_apc_consignment_number', 'value' => $today_compact, 'compare' => 'LIKE' ),
-        ),
-    );
-
-    $orders_by_apc_date = wc_get_orders( array_merge( $base_query, array(
-        'meta_query' => $today_meta_query,
+    // Three simple single-condition queries: combining them in one OR/AND meta_query joined the meta table four times (~3s).
+    $orders_booked_today = wc_get_orders( array_merge( $base_query, array(
+        'meta_key'     => '_apc_booked_at',
+        'meta_value'   => $today,
+        'meta_compare' => 'LIKE',
+    ) ) );
+    $orders_waybill_today = wc_get_orders( array_merge( $base_query, array(
+        'meta_key'     => '_apc_consignment_number',
+        'meta_value'   => $today_compact,
+        'meta_compare' => 'LIKE',
     ) ) );
     $orders_modified_today = wc_get_orders( array_merge( $base_query, array(
         'date_modified' => '>=' . $today,
-        'meta_query'     => $active_meta_query,
     ) ) );
-    $orders = array_merge( $orders_by_apc_date, $orders_modified_today );
+    $orders = array_merge( $orders_booked_today, $orders_waybill_today, $orders_modified_today );
 
     $labeled_orders = array();
     $seen_order_ids = array();
