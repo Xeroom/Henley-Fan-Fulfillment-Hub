@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.5
+ * Version: 2.38.6
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -3150,11 +3150,12 @@ function wcfh_render_dashboard_page() {
                                     <?php $contact_phone = wcfh_get_apc_contact_phone( $order, false ); ?>
                                     <?php if ( $contact_phone !== '' ) : ?><br><span style="color: #555;">📞 <?php echo esc_html( $contact_phone ); ?></span><?php endif; ?>
                                     <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
-                                    <br>
-                                    <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" style="margin-top:6px;" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
                                 </td>
                                 <td>
                                     <?php echo implode( '<br>', $items_html ); ?>
+                                    <div style="margin-top:6px;">
+                                        <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
+                                    </div>
                                     <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]" class="wcfh-dn-note-field" style="display:none;"><?php echo esc_textarea( $saved_dn_note ); ?></textarea>
                                     <div class="wcfh-dn-note-display" style="<?php echo $saved_dn_note === '' ? 'display:none;' : ''; ?>background:#fff6d6;border-left:4px solid #e0a800;padding:6px 10px;margin-top:6px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span><?php echo esc_html( $saved_dn_note ); ?></span></div>
                                 </td>
