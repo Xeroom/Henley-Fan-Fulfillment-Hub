@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.39.2
+ * Version: 2.39.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.2';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.3';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3376,6 +3376,14 @@ function wcfh_render_dashboard_page() {
     $orders = array_merge( array_values( $pinned_orders ), $others );
     $pinned_ids = array_keys( $pinned_orders );
 
+    // Each row is several KB of HTML, so broad searches show the first 30 matches unless the user asks for all.
+    $search_total = count( $orders );
+    $search_cap   = 30;
+    $search_capped = $server_search !== '' && empty( $_GET['show_all'] ) && $search_total > $search_cap;
+    if ( $search_capped ) {
+        $orders = array_slice( $orders, 0, $search_cap );
+    }
+
     $next_po        = (int) get_option( 'wcfh_next_po_number', 2952 );
     $casafan_email  = get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' );
     $default_unit_w = max( 0.1, (float) get_option( 'wcfh_apc_default_item_weight', 8.0 ) );
@@ -3629,6 +3637,9 @@ function wcfh_render_dashboard_page() {
                 .wcfh-orders-table td textarea { min-height:44px; }
                 .wcfh-orders-table td .button { font-size:11px; min-height:24px; line-height:1.8; padding:0 6px; }
             </style>
+            <?php if ( $search_capped ) : ?>
+                <p style="margin:8px 0;">Showing the first <?php echo (int) $search_cap; ?> of <?php echo (int) $search_total; ?> matches. <a href="<?php echo esc_url( add_query_arg( array( 's_order' => $server_search, 'show_all' => 1 ), $view_page_url ) ); ?>">Show all <?php echo (int) $search_total; ?></a> or refine your search.</p>
+            <?php endif; ?>
             <table class="wp-list-table widefat fixed striped table-view-list wcfh-orders-table" style="min-width:1200px;">
                 <thead>
                     <tr>
