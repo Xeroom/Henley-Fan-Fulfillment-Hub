@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.34.14
+ * Version: 2.35.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.34.14';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.35.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -228,7 +228,6 @@ add_action( 'admin_init', 'wcfh_register_settings' );
 function wcfh_register_settings() {
     register_setting( 'wcfh_settings_group', 'wcfh_casafan_email', array( 'sanitize_callback' => 'sanitize_email', 'default' => 'casa@henleyfan.com' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_next_po_number', array( 'sanitize_callback' => 'absint', 'default' => 2952 ) );
-    register_setting( 'wcfh_settings_group', 'wcfh_auto_complete_orders', array( 'sanitize_callback' => 'sanitize_key', 'default' => 'no' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_endpoint', array( 'sanitize_callback' => 'esc_url_raw', 'default' => 'https://hypaship.com/api/3.0' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_username', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'peter@henleyfan.com' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_password', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
@@ -538,13 +537,6 @@ function wcfh_render_settings_page() {
                     <td>
                         <input type="number" name="wcfh_next_po_number" value="<?php echo esc_attr( get_option( 'wcfh_next_po_number', 2952 ) ); ?>" class="small-text" />
                         <p class="description">Formats email subject &amp; APC reference using <code>Casafan PO XXXX</code> (auto-increments after each email).</p>
-                    </td>
-                </tr>
-                <tr>
-                    <th scope="row">Auto-complete Orders When Delivery Notes Are Emailed</th>
-                    <td>
-                        <label><input type="radio" name="wcfh_auto_complete_orders" value="yes" <?php checked( get_option( 'wcfh_auto_complete_orders', 'no' ), 'yes' ); ?> /> Yes</label>
-                        <label style="margin-left: 12px;"><input type="radio" name="wcfh_auto_complete_orders" value="no" <?php checked( get_option( 'wcfh_auto_complete_orders', 'no' ), 'no' ); ?> /> No</label>
                     </td>
                 </tr>
                 <tr>
@@ -2519,15 +2511,16 @@ function wcfh_render_dashboard_page() {
             } else {
                 $notice_message = $result;
             }
+        } elseif ( $action === 'complete_selected' ) {
+            $result         = wcfh_complete_selected_orders( $order_ids );
+            $notice_message = $result['message'];
+            $notice_type    = $result['type'];
         } elseif ( $action === 'email_apc_labels' ) {
             $notice_message = 'Please enable JavaScript to merge and email APC labels.';
             $notice_type    = 'error';
         } elseif ( in_array( $action, array( 'email_delivery_notes', 'download_delivery_notes' ), true ) ) {
             $target = isset( $_POST['wcfh_despatch_target'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_despatch_target'] ) ) : '';
-            $auto_complete = ( isset( $_POST['auto_complete'] ) ? sanitize_key( $_POST['auto_complete'] ) : get_option( 'wcfh_auto_complete_orders', 'no' ) ) === 'yes';
-            if ( isset( $_POST['auto_complete'] ) ) {
-                update_option( 'wcfh_auto_complete_orders', $auto_complete ? 'yes' : 'no' );
-            }
+            $auto_complete = false;
             $result = $action === 'download_delivery_notes'
                 ? new WP_Error( 'wcfh_dn_download_late', 'The delivery note PDF could not be streamed. Please try again.' )
                 : wcfh_prepare_delivery_notes( $order_ids, $dn_items, $delivery_notes, $po_numbers, $xero_invoices, $target, true, isset( $_POST['dn_customer_note'] ) ? (array) $_POST['dn_customer_note'] : array(), $auto_complete );
@@ -2659,7 +2652,6 @@ function wcfh_render_dashboard_page() {
     $default_unit_w = max( 0.1, (float) get_option( 'wcfh_apc_default_item_weight', 8.0 ) );
     $base_page_url  = admin_url( 'admin.php?page=wc-casafan-apc-hub' );
     $view_page_url  = add_query_arg( 'view', $current_view, $base_page_url );
-    $auto_complete_pref = get_option( 'wcfh_auto_complete_orders', 'no' );
     ?>
     <div class="wrap">
         <h1 class="wp-heading-inline">
@@ -2802,11 +2794,10 @@ function wcfh_render_dashboard_page() {
                             🖨️ Preview/Print Delivery Notes
                         </button>
                     </div>
-                    <div style="font-size:12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                        <span>Auto-complete full shipments &amp; email tracking to customer when delivery notes are emailed (partial shipments stay open):</span>
-                        <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="yes" <?php checked( $auto_complete_pref, 'yes' ); ?>> Yes</label>
-                        <label style="margin-left:6px;"><input type="radio" name="auto_complete" class="wcfh-auto-complete-radio" value="no" <?php checked( $auto_complete_pref, 'no' ); ?>> No</label>
-                        <span id="wcfh-auto-complete-saved" style="font-size:11px; color:#1e7e34; margin-left:6px;"></span>
+                    <div class="wcfh-btn-row">
+                        <button type="submit" name="wcfh_action" value="complete_selected" class="button" onclick="return confirm('Mark the selected orders as Complete and email tracking to customers?');" title="Sets selected orders to Complete, emails tracking to the customer, tags Actions history and adds an order note">
+                            ✅ Complete Selected Orders
+                        </button>
                     </div>
                 </div>
             </div>
@@ -3059,6 +3050,11 @@ function wcfh_render_dashboard_page() {
                                             ✓ <?php echo esc_html( $sent_po ); ?>
                                         </span><br>
                                     <?php endif; ?>
+                                    <?php if ( $order->get_meta( '_wcfh_manually_completed' ) ) : ?>
+                                        <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:10px; margin-bottom:3px;">
+                                            ✅ Completed
+                                        </span><br>
+                                    <?php endif; ?>
                                     <?php if ( in_array( $dn_sent_to, array( 'loc1', 'loc2' ), true ) ) :
                                         $dn_location = wcfh_get_apc_location_config( $dn_sent_to );
                                     ?>
@@ -3303,43 +3299,6 @@ function wcfh_render_dashboard_page() {
 
         const ajaxUrl       = <?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>;
         const ajaxNoticesEl = document.getElementById('wcfh-ajax-notices');
-        const autoCompleteSaved = document.getElementById('wcfh-auto-complete-saved');
-
-        document.querySelectorAll('.wcfh-auto-complete-radio').forEach(function(radio) {
-            radio.addEventListener('change', function() {
-                const radios = Array.from(document.querySelectorAll('.wcfh-auto-complete-radio'));
-                radios.forEach(function(input) { input.disabled = true; });
-                if (autoCompleteSaved) autoCompleteSaved.textContent = '';
-
-                const body = new URLSearchParams();
-                body.append('action', 'wcfh_save_auto_complete_pref');
-                body.append('nonce', <?php echo wp_json_encode( wp_create_nonce( 'wcfh_auto_complete_pref' ) ); ?>);
-                body.append('value', this.value);
-
-                fetch(ajaxUrl, {
-                    method: 'POST',
-                    credentials: 'same-origin',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-                    body: body.toString()
-                })
-                .then(function(response) { return response.json(); })
-                .then(function(response) {
-                    if (!response || !response.success) {
-                        throw new Error((response && response.data && response.data.message) || 'Could not save auto-complete preference.');
-                    }
-                    if (autoCompleteSaved) {
-                        autoCompleteSaved.textContent = 'Saved';
-                        setTimeout(function() { autoCompleteSaved.textContent = ''; }, 2000);
-                    }
-                })
-                .catch(function(error) {
-                    showAjaxNotice('error', error.message, 'Preference Error: ');
-                })
-                .finally(function() {
-                    radios.forEach(function(input) { input.disabled = false; });
-                });
-            });
-        });
 
         document.addEventListener('change', function(e) {
             if (!e.target.classList || !e.target.classList.contains('wcfh-dn-include')) return;
@@ -4404,7 +4363,6 @@ function wcfh_ajax_cancel_apc_consignment() {
     ) );
 }
 
-// 9. AJAX Handler: Save the Auto-complete Orders Preference
 // Fulfillment workflow statuses (separate from the WooCommerce order status).
 function wcfh_get_fulfillment_statuses() {
     return array(
@@ -4461,23 +4419,49 @@ function wcfh_get_fulfillment_flag_html( $status ) {
     );
 }
 
-add_action( 'wp_ajax_wcfh_save_auto_complete_pref', 'wcfh_ajax_save_auto_complete_pref' );
-function wcfh_ajax_save_auto_complete_pref() {
-    if ( ! current_user_can( 'manage_woocommerce' ) ) {
-        wp_send_json_error( array( 'message' => 'Unauthorized.' ), 403 );
+// Completes the selected orders, emails tracking to the customer where an APC consignment exists,
+// and records an Actions-history tag plus a WooCommerce order note.
+function wcfh_complete_selected_orders( $order_ids ) {
+    $completed = array();
+    $skipped   = array();
+    foreach ( $order_ids as $order_id ) {
+        $order = wc_get_order( absint( $order_id ) );
+        if ( ! $order ) {
+            continue;
+        }
+        $label = '#' . $order->get_order_number();
+        if ( $order->get_status() === 'completed' ) {
+            $skipped[] = $label;
+            continue;
+        }
+        $tracking_ref = (string) ( $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ) );
+        if ( $tracking_ref !== '' ) {
+            $postcode     = $order->get_shipping_postcode() ?: $order->get_billing_postcode();
+            $tracking_url = sprintf( 'https://apc-overnight.com/receiving-a-parcel/tracking?track=%s&postcode=%s', rawurlencode( $tracking_ref ), rawurlencode( preg_replace( '/\s+/', '', (string) $postcode ) ) );
+            $parcels      = max( 1, absint( $order->get_meta( '_apc_parcel_count' ) ) );
+            $order->add_order_note( sprintf(
+                'Your order has been dispatched via APC Overnight (%d parcel(s)). Consignment Number: %s — Track your parcel here: %s',
+                $parcels,
+                $tracking_ref,
+                $tracking_url
+            ), 1 );
+        }
+        $order->update_meta_data( '_wcfh_manually_completed', current_time( 'mysql' ) );
+        wcfh_advance_fulfillment_status( $order, 'despatch' );
+        $order->add_order_note( 'Order marked Complete from the Fulfillment Hub (Complete Selected Orders).' );
+        $order->update_status( 'completed', 'Completed via Fulfillment Hub.' );
+        $order->save();
+        $completed[] = $label;
     }
 
-    if ( ! check_ajax_referer( 'wcfh_auto_complete_pref', 'nonce', false ) ) {
-        wp_send_json_error( array( 'message' => 'Security check failed. Reload the page and try again.' ), 403 );
+    if ( empty( $completed ) && empty( $skipped ) ) {
+        return array( 'type' => 'error', 'message' => 'No valid orders were selected.' );
     }
-
-    $value = isset( $_POST['value'] ) ? sanitize_key( wp_unslash( $_POST['value'] ) ) : '';
-    if ( ! in_array( $value, array( 'yes', 'no' ), true ) ) {
-        wp_send_json_error( array( 'message' => 'Invalid auto-complete preference.' ), 400 );
+    $message = empty( $completed ) ? '' : 'Marked Complete (tracking sent to customer where an APC consignment exists): ' . implode( ', ', $completed ) . '.';
+    if ( ! empty( $skipped ) ) {
+        $message .= ( $message !== '' ? ' ' : '' ) . 'Already complete: ' . implode( ', ', $skipped ) . '.';
     }
-
-    update_option( 'wcfh_auto_complete_orders', $value );
-    wp_send_json_success();
+    return array( 'type' => empty( $completed ) ? 'warning' : 'success', 'message' => $message );
 }
 
 // 10. AJAX Handler: Sync Active Consignments with APC Hypaship
