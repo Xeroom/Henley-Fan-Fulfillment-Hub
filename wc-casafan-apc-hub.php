@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.2
+ * Version: 2.38.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.2';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.3';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3148,13 +3148,12 @@ function wcfh_render_dashboard_page() {
                                     <span style="color: #555;"><?php echo esc_html( $postcode ); ?></span>
                                     <?php $contact_phone = wcfh_get_apc_contact_phone( $order, false ); ?>
                                     <?php if ( $contact_phone !== '' ) : ?><br><span style="color: #555;">📞 <?php echo esc_html( $contact_phone ); ?></span><?php endif; ?>
+                                    <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
+                                    <br>
+                                    <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" style="margin-top:6px;" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
                                 </td>
                                 <td>
-                                    <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
-                                    <div style="display:flex;align-items:flex-start;gap:8px;justify-content:space-between;">
-                                    <div><?php echo implode( '<br>', $items_html ); ?></div>
-                                    <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" style="margin-top:2px;flex:none;" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
-                                    </div>
+                                    <?php echo implode( '<br>', $items_html ); ?>
                                     <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]" class="wcfh-dn-note-field" style="display:none;"><?php echo esc_textarea( $saved_dn_note ); ?></textarea>
                                     <div class="wcfh-dn-note-display" style="<?php echo $saved_dn_note === '' ? 'display:none;' : ''; ?>background:#fff6d6;border-left:4px solid #e0a800;padding:6px 10px;margin-top:6px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span><?php echo esc_html( $saved_dn_note ); ?></span></div>
                                 </td>
@@ -3556,7 +3555,7 @@ function wcfh_render_dashboard_page() {
                 const btn = e.target.closest('.wcfh-dn-note-btn');
                 if (!btn) return;
                 activeBtn = btn;
-                activeField = btn.closest('td').querySelector('.wcfh-dn-note-field');
+                activeField = btn.closest('tr').querySelector('.wcfh-dn-note-field');
                 title.textContent = 'Note to customer - Order #' + btn.getAttribute('data-order');
                 area.value = activeField ? activeField.value : '';
                 modal.classList.add('open');
@@ -3569,7 +3568,7 @@ function wcfh_render_dashboard_page() {
                 if (activeField && activeBtn) {
                     activeField.value = area.value.trim();
                     activeBtn.textContent = '📝 ' + (activeField.value !== '' ? 'Note ✓' : 'Note');
-                    const shown = activeBtn.closest('td').querySelector('.wcfh-dn-note-display');
+                    const shown = activeBtn.closest('tr').querySelector('.wcfh-dn-note-display');
                     if (shown) {
                         shown.querySelector('span').textContent = activeField.value;
                         shown.style.display = activeField.value !== '' ? '' : 'none';
