@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.29
+ * Version: 2.38.30
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.29';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.30';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1115,10 +1115,11 @@ function wcfh_label_pdf_page_count( $b64 ) {
 }
 
 // APC returns each parcel's label plus one combined PDF of all of them: keep only the combined PDF when present.
-function wcfh_collapse_label_set( $labels ) {
+function wcfh_collapse_label_set( $labels, $parcels = 0 ) {
     if ( count( $labels ) < 2 ) {
         return $labels;
     }
+    $parcels = absint( $parcels );
     $best = null;
     $best_pages = 1;
     foreach ( $labels as $lbl ) {
@@ -1128,7 +1129,20 @@ function wcfh_collapse_label_set( $labels ) {
             $best_pages = $pages;
         }
     }
-    return $best !== null ? array( $best ) : $labels;
+    if ( $best !== null ) {
+        return array( $best );
+    }
+    // Page counts can't be read from every PDF, so fall back to the box count and PDF sizes.
+    if ( $parcels > 0 && count( $labels ) > $parcels ) {
+        $sizes = array_map( 'strlen', $labels );
+        arsort( $sizes );
+        $keys = array_keys( $sizes );
+        if ( $parcels > 1 && $sizes[ $keys[0] ] >= 1.5 * $sizes[ $keys[1] ] ) {
+            return array( $labels[ $keys[0] ] );
+        }
+        return array_slice( $labels, 0, $parcels );
+    }
+    return $labels;
 }
 
 // Saves the first label as the main PDF and any further parcel labels as extras.
@@ -1136,7 +1150,7 @@ function wcfh_store_label_set( $order, $labels ) {
     if ( empty( $labels ) ) {
         return;
     }
-    $labels = wcfh_collapse_label_set( $labels );
+    $labels = wcfh_collapse_label_set( $labels, $order->get_meta( '_apc_parcel_count' ) );
     // Never replace a stored multi-label set with a smaller one (APC endpoints can return just one label).
     $existing = json_decode( (string) $order->get_meta( '_apc_label_extra' ), true );
     if ( is_array( $existing ) && count( $existing ) + 1 > count( $labels ) ) {
@@ -1254,7 +1268,7 @@ function wcfh_get_order_pdf_base64( $order, &$debug_log = array() ) {
                 }
                 $shape = is_array( $json ) ? wp_json_encode( wcfh_label_response_shape( $json ) ) : 'non-JSON';
                 $order->add_order_note( 'APC label fetch (' . preg_replace( '/^https?:\/\/[^\/]+/', '', $url ) . '): ' . count( $all_labels ) . ' PDF(s) [' . implode( ', ', $diag ) . '] boxes booked: ' . absint( $order->get_meta( '_apc_parcel_count' ) ) . '. Response shape: ' . substr( $shape, 0, 600 ) );
-                $all_labels = wcfh_collapse_label_set( $all_labels );
+                $all_labels = wcfh_collapse_label_set( $all_labels, $order->get_meta( '_apc_parcel_count' ) );
                 wcfh_store_label_set( $order, $all_labels );
                 $order->save();
                 return $all_labels[0];
