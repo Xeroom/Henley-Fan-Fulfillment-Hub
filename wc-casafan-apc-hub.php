@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.7
+ * Version: 2.38.8
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.7';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.8';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3100,7 +3100,9 @@ function wcfh_render_dashboard_page() {
                                 $saved_instr     = $order->get_meta( '_apc_delivery_instructions' );
                                 $default_instr   = $saved_instr !== '' ? $saved_instr : wcfh_build_delivery_instructions( $order );
 
-                                foreach ( $order->get_items() as $item ) {
+                                $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' );
+                                $note_btn_html = '<button type="button" class="button button-small wcfh-dn-note-btn" data-order="' . esc_attr( $order->get_order_number() ) . '" title="Note to customer (printed on the delivery note and saved to the order)">📝 ' . ( $saved_dn_note !== '' ? 'Note ✓' : 'Note' ) . '</button>';
+                                                                foreach ( $order->get_items() as $item ) {
                                     if ( ! is_object( $item ) || ! method_exists( $item, 'get_product' ) ) {
                                         continue;
                                     }
@@ -3115,13 +3117,14 @@ function wcfh_render_dashboard_page() {
                                     $skus_list[]  = $sku;
                                     $item_id = (int) $item->get_id();
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line" style="display:flex;align-items:center;gap:6px;margin:2px 0;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:60px;min-height:0;height:24px;line-height:1;padding:0 6px;" aria-label="Delivery note quantity"> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code></span></label>',
+                                        '<label class="wcfh-dn-line" style="display:flex;align-items:flex-start;gap:6px;margin:2px 0;"><span style="flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:4px;"><span style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" checked> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%3$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:44px;min-height:0;height:24px;line-height:1;padding:0 4px;" aria-label="Delivery note quantity"></span>%7$s</span> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code></span></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
                                         esc_html( $item->get_name() ),
                                         esc_html( $sku ),
-                                        esc_attr( $unit_w )
+                                        esc_attr( $unit_w ),
+                                        empty( $items_html ) ? $note_btn_html : ''
                                     );
                                 }
 
@@ -3166,13 +3169,9 @@ function wcfh_render_dashboard_page() {
                                     <span style="color: #555;"><?php echo esc_html( $postcode ); ?></span>
                                     <?php $contact_phone = wcfh_get_apc_contact_phone( $order, false ); ?>
                                     <?php if ( $contact_phone !== '' ) : ?><br><span style="color: #555;">📞 <?php echo esc_html( $contact_phone ); ?></span><?php endif; ?>
-                                    <?php $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' ); ?>
                                 </td>
                                 <td>
                                     <?php echo implode( '<br>', $items_html ); ?>
-                                    <div style="margin-top:6px;">
-                                        <button type="button" class="button button-small wcfh-dn-note-btn" data-order="<?php echo esc_attr( $order->get_order_number() ); ?>" title="Note to customer (printed on the delivery note and saved to the order)">📝 <?php echo $saved_dn_note !== '' ? 'Note ✓' : 'Note'; ?></button>
-                                    </div>
                                     <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]" class="wcfh-dn-note-field" style="display:none;"><?php echo esc_textarea( $saved_dn_note ); ?></textarea>
                                     <div class="wcfh-dn-note-display" style="<?php echo $saved_dn_note === '' ? 'display:none;' : ''; ?>background:#fff6d6;border-left:4px solid #e0a800;padding:6px 10px;margin-top:6px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span><?php echo esc_html( $saved_dn_note ); ?></span></div>
                                 </td>
