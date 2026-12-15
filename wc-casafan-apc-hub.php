@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.12
+ * Version: 2.38.13
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.12';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.13';
 }
 
 function wcfh_get_saved_github_token() {
@@ -724,12 +724,23 @@ function wcfh_render_settings_page() {
 
         <h2 style="margin-top:24px;">Import PO Numbers by Xero Invoice</h2>
         <p>Use this when you have no WooCommerce order numbers. Save the spreadsheet as <strong>CSV</strong> with a header row containing a <code>Casa PO</code> column and a <code>Xero Invoice</code> column. Each Xero invoice number is matched to the order holding that invoice number (e.g. <code>6489</code> matches <code>INV-6489</code>). Invoices matching no order or several orders, and invoice numbers repeated in the file, are skipped and listed. Existing PO numbers are overwritten.</p>
-        <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" enctype="multipart/form-data">
+        <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" id="wcfh-xero-po-form">
             <input type="hidden" name="action" value="wcfh_import_po_by_xero_csv">
             <?php wp_nonce_field( 'wcfh_import_po_by_xero_csv' ); ?>
-            <input type="file" name="po_csv" accept=".csv,text/csv" required>
+            <p><input type="file" id="wcfh-xero-po-file" accept=".csv,.txt,text/csv"> <em>(the file is read in your browser and sent as text, so no file upload is needed)</em></p>
+            <p>Or paste the rows here (include the header row):</p>
+            <textarea name="po_csv_text" id="wcfh-xero-po-text" rows="6" style="width:100%;max-width:600px;font-family:monospace;" required></textarea>
             <?php submit_button( 'Import PO Numbers by Xero Invoice', 'secondary', 'submit', false ); ?>
         </form>
+        <script>
+        document.getElementById('wcfh-xero-po-file').addEventListener('change', function(e){
+            var f = e.target.files[0];
+            if (!f) { return; }
+            var r = new FileReader();
+            r.onload = function(){ document.getElementById('wcfh-xero-po-text').value = r.result; };
+            r.readAsText(f);
+        });
+        </script>
     </div>
     <?php
 }
@@ -881,11 +892,10 @@ function wcfh_handle_import_po_by_xero_csv() {
         exit;
     };
 
-    $tmp = isset( $_FILES['po_csv']['tmp_name'] ) ? $_FILES['po_csv']['tmp_name'] : '';
-    if ( $tmp === '' || ! is_uploaded_file( $tmp ) ) {
-        $finish( 'error', 'No CSV file was uploaded.' );
+    $raw = isset( $_POST['po_csv_text'] ) ? (string) wp_unslash( $_POST['po_csv_text'] ) : '';
+    if ( trim( $raw ) === '' ) {
+        $finish( 'error', 'No CSV data was received. Choose the CSV file or paste its rows, then press Import.' );
     }
-    $raw = (string) file_get_contents( $tmp );
     if ( strncmp( $raw, "\xFF\xFE", 2 ) === 0 || strncmp( $raw, "\xFE\xFF", 2 ) === 0 ) {
         $raw = mb_convert_encoding( $raw, 'UTF-8', 'UTF-16' );
     }
