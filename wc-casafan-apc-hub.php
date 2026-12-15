@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.3
+ * Version: 2.38.4
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -1445,7 +1445,7 @@ function wcfh_build_order_summary_html( $rows ) {
     $cell  = 'border:1px solid #ccc;padding:6px;vertical-align:top;';
     $html  = '<p><strong>Summary of orders (' . count( $rows ) . '):</strong></p>';
     $html .= '<table style="border-collapse:collapse;margin:8px 0 14px;font-size:13px"><thead><tr style="background:#e3f4e8">';
-    foreach ( array( 'Order #', 'Customer', 'Postcode', 'Items', 'Boxes', 'APC Waybill' ) as $head ) {
+    foreach ( array( 'Order No.', 'Customer', 'Postcode', 'Items', 'Boxes', 'APC Waybill' ) as $head ) {
         $html .= '<th style="' . $cell . 'text-align:left">' . esc_html( $head ) . '</th>';
     }
     $html .= '</tr></thead><tbody>';
@@ -1453,7 +1453,7 @@ function wcfh_build_order_summary_html( $rows ) {
     foreach ( $rows as $i => $row ) {
         $total_boxes += (int) ( $row['boxes'] ?? 0 );
         $html .= '<tr' . ( $i % 2 ? ' style="background:#f3faf5"' : '' ) . '>';
-        $html .= '<td style="' . $cell . '">#' . esc_html( $row['order_number'] ) . '</td>';
+        $html .= '<td style="' . $cell . '">' . esc_html( $row['order_number'] ) . '</td>';
         $html .= '<td style="' . $cell . '">' . esc_html( $row['customer_name'] ) . '</td>';
         $html .= '<td style="' . $cell . '">' . esc_html( $row['postcode'] ) . '</td>';
         $html .= '<td style="' . $cell . '">' . nl2br( esc_html( $row['items'] ?? '' ) ) . '</td>';
@@ -2364,7 +2364,7 @@ function wcfh_build_manifest_pdf( $rows, $location_name, $ref ) {
         $text( 'Collection / despatch location: ' . $location_name, 40, 740, 10 );
         $text( 'NOTE: Based on bookings made in this Hub. Check the APC manifest to be certain.', 40, 722, 9, true );
         $y = 698;
-        $text( 'Order #', 40, $y, 10, true );
+        $text( 'Order No.', 40, $y, 10, true );
         $text( 'Customer', 100, $y, 10, true );
         $text( 'Postcode', 300, $y, 10, true );
         $text( 'Boxes', 410, $y, 10, true );
@@ -2380,7 +2380,7 @@ function wcfh_build_manifest_pdf( $rows, $location_name, $ref ) {
             $new_page();
         }
         $total_boxes += $row['boxes'];
-        $text( '#' . $row['order_number'], 40, $y );
+        $text( $row['order_number'], 40, $y );
         $text( mb_substr( $row['customer_name'], 0, 34 ), 100, $y );
         $text( $row['postcode'], 300, $y );
         $text( (string) $row['boxes'], 410, $y );
@@ -3035,7 +3035,7 @@ function wcfh_render_dashboard_page() {
                         <td id="cb" class="manage-column column-cb check-column">
                             <input id="cb-select-all-1" type="checkbox">
                         </td>
-                        <th style="width: 58px;">Order #</th>
+                        <th style="width: 58px;">Order No.</th>
                         <th style="width: 62px;">Date</th>
                         <th style="width: 115px;">Customer, Postcode &amp; Phone</th>
                         <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
@@ -3138,7 +3138,7 @@ function wcfh_render_dashboard_page() {
                                 </th>
                                 <td>
                                     <a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>" target="_blank">
-                                        <strong>#<?php echo esc_html( $order->get_order_number() ); ?></strong>
+                                        <strong><?php echo esc_html( $order->get_order_number() ); ?></strong>
                                     </a><br>
                                     <span class="wcfh-wc-status-label" style="font-size:11px; color:#666; text-transform:capitalize;"><?php echo esc_html( $order->get_status() ); ?></span>
                                 </td>
