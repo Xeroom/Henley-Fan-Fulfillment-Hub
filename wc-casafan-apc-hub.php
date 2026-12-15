@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.13
+ * Version: 2.38.14
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.13';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.14';
 }
 
 function wcfh_get_saved_github_token() {
@@ -732,14 +732,39 @@ function wcfh_render_settings_page() {
             <textarea name="po_csv_text" id="wcfh-xero-po-text" rows="6" style="width:100%;max-width:600px;font-family:monospace;" required></textarea>
             <?php submit_button( 'Import PO Numbers by Xero Invoice', 'secondary', 'submit', false ); ?>
         </form>
+        <div id="wcfh-xero-po-result" style="margin-top:10px;max-width:800px;"></div>
         <script>
-        document.getElementById('wcfh-xero-po-file').addEventListener('change', function(e){
-            var f = e.target.files[0];
-            if (!f) { return; }
-            var r = new FileReader();
-            r.onload = function(){ document.getElementById('wcfh-xero-po-text').value = r.result; };
-            r.readAsText(f);
-        });
+        (function(){
+            var form = document.getElementById('wcfh-xero-po-form');
+            var text = document.getElementById('wcfh-xero-po-text');
+            var out  = document.getElementById('wcfh-xero-po-result');
+            document.getElementById('wcfh-xero-po-file').addEventListener('change', function(e){
+                var f = e.target.files[0];
+                if (!f) { return; }
+                var r = new FileReader();
+                r.onload = function(){ text.value = r.result; };
+                r.readAsText(f);
+            });
+            function show(type, html){ out.innerHTML = '<div class="notice notice-' + type + ' inline"><p>' + html + '</p></div>'; }
+            form.addEventListener('submit', function(e){
+                e.preventDefault();
+                show('info', 'Importing... this can take a minute on a large order list.');
+                var data = new FormData(form);
+                data.set('action', 'wcfh_import_po_by_xero_csv');
+                fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, { method: 'POST', body: data, credentials: 'same-origin' })
+                    .then(function(r){ return r.text().then(function(t){ return { status: r.status, body: t }; }); })
+                    .then(function(res){
+                        try {
+                            var j = JSON.parse(res.body);
+                            show(j.type || 'info', j.message);
+                        } catch (err) {
+                            var snippet = res.body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+                            show('error', 'Unexpected server response (HTTP ' + res.status + '): ' + (snippet || 'empty response') + '. A response of 0 or -1 usually means your WordPress login expired; reload the page and try again.');
+                        }
+                    })
+                    .catch(function(err){ show('error', 'Request failed: ' + err.message); });
+            });
+        })();
         </script>
     </div>
     <?php
@@ -874,6 +899,7 @@ function wcfh_admin_post_session_expired() {
 }
 
 add_action( 'admin_post_wcfh_import_po_by_xero_csv', 'wcfh_handle_import_po_by_xero_csv' );
+add_action( 'wp_ajax_wcfh_import_po_by_xero_csv', 'wcfh_handle_import_po_by_xero_csv' );
 function wcfh_handle_import_po_by_xero_csv() {
     if ( ! current_user_can( 'manage_woocommerce' ) || ! class_exists( 'WooCommerce' ) ) {
         wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
@@ -881,6 +907,9 @@ function wcfh_handle_import_po_by_xero_csv() {
     check_admin_referer( 'wcfh_import_po_by_xero_csv' );
 
     $finish = function( $type, $message ) {
+        if ( wp_doing_ajax() ) {
+            wp_send_json( array( 'type' => $type, 'message' => $message ) );
+        }
         set_transient( 'wcfh_po_import_' . get_current_user_id(), array( 'type' => $type, 'message' => $message ), 300 );
         // Also show the result at the top of the Hub, where the PO column is visible.
         set_transient(
