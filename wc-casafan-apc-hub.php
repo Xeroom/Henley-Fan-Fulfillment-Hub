@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.19
+ * Version: 2.38.20
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.19';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.20';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2337,7 +2337,8 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
 // Stream delivery note PDFs before WordPress sends any admin HTML
 add_action( 'admin_init', 'wcfh_maybe_download_delivery_notes', 5 );
 function wcfh_maybe_download_delivery_notes() {
-    if ( ! isset( $_POST['wcfh_action'] ) || $_POST['wcfh_action'] !== 'download_delivery_notes' ) {
+    $single_order = isset( $_POST['wcfh_dn_single'] ) ? absint( $_POST['wcfh_dn_single'] ) : 0;
+    if ( ! $single_order && ( ! isset( $_POST['wcfh_action'] ) || $_POST['wcfh_action'] !== 'download_delivery_notes' ) ) {
         return;
     }
     if ( ! isset( $_GET['page'] ) || sanitize_key( wp_unslash( $_GET['page'] ) ) !== 'wc-casafan-apc-hub' ) {
@@ -2349,10 +2350,17 @@ function wcfh_maybe_download_delivery_notes() {
     check_admin_referer( 'wcfh_bulk_action_nonce' );
 
     $order_ids = isset( $_POST['order_ids'] ) ? array_map( 'absint', (array) $_POST['order_ids'] ) : array();
+    $target    = isset( $_POST['wcfh_despatch_target'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_despatch_target'] ) ) : '';
+    if ( $single_order ) {
+        // Per-row button: print just this order, using the location it was booked to.
+        $order_ids   = array( $single_order );
+        $single      = wc_get_order( $single_order );
+        $order_loc   = $single ? (string) $single->get_meta( '_apc_location' ) : '';
+        $target      = in_array( $order_loc, array( 'loc1', 'loc2' ), true ) ? $order_loc : ( in_array( $target, array( 'loc1', 'loc2' ), true ) ? $target : 'loc1' );
+    }
     if ( empty( $order_ids ) ) {
         wp_die( 'Please select at least one order using the checkboxes on the left.', '', array( 'back_link' => true ) );
     }
-    $target = isset( $_POST['wcfh_despatch_target'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_despatch_target'] ) ) : '';
     $result = wcfh_prepare_delivery_notes(
         $order_ids,
         isset( $_POST['dn_items'] ) ? wp_unslash( (array) $_POST['dn_items'] ) : array(),
@@ -3349,6 +3357,11 @@ function wcfh_render_dashboard_page() {
                                            title="Download / Print Zebra PDF Label">
                                             🖨️ Print (<?php echo esc_html( $apc_consignment ?: $apc_order_id ); ?>)
                                         </a><br>
+                                        <button type="submit" name="wcfh_dn_single" value="<?php echo esc_attr( $order_id ); ?>" formtarget="_blank" class="button button-small"
+                                                style="background:#fff8e5; color:#7a5200; border-color:#f0d58c; font-weight:600; margin-bottom:3px;"
+                                                title="Print the delivery note for this order">
+                                            📄 Print Delivery Note
+                                        </button><br>
                                         <button type="button"
                                                 class="button button-small wcfh-cancel-apc-btn"
                                                 data-order-id="<?php echo esc_attr( $order_id ); ?>"
