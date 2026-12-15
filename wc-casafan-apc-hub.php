@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.32
+ * Version: 2.39.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -32,13 +32,287 @@ function wcfh_register_admin_menus() {
         'wc-casafan-apc-settings',
         'wcfh_render_settings_page'
     );
+
+    add_submenu_page(
+        'woocommerce',
+        'Hub Diagnostics',
+        'Hub Diagnostics',
+        'manage_woocommerce',
+        'wc-casafan-apc-diagnostics',
+        'wcfh_render_diagnostics_page'
+    );
+}
+
+// Times one diagnostic step: seconds, DB queries, rows returned and memory used.
+function wcfh_diag_step( $label, $fn ) {
+    global $wpdb;
+    $q0 = $wpdb->num_queries;
+    $m0 = memory_get_usage();
+    $t0 = microtime( true );
+    $rows = null;
+    $note = '';
+    try {
+        $res = $fn();
+        if ( is_array( $res ) ) {
+            $rows = count( $res );
+        } elseif ( is_int( $res ) ) {
+            $rows = $res;
+        }
+    } catch ( Throwable $e ) {
+        $note = $e->getMessage();
+    }
+    return array(
+        'label'   => $label,
+        'secs'    => microtime( true ) - $t0,
+        'queries' => $wpdb->num_queries - $q0,
+        'rows'    => $rows,
+        'mem'     => memory_get_usage() - $m0,
+        'note'    => $note,
+    );
+}
+
+function wcfh_diag_table_rows( $table ) {
+    global $wpdb;
+    $exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+    if ( $exists !== $table ) {
+        return null;
+    }
+    $est = $wpdb->get_var( $wpdb->prepare( 'SELECT table_rows FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s', $table ) );
+    return $est === null ? null : (int) $est;
+}
+
+// Gathers environment facts that commonly explain a slow WooCommerce admin.
+function wcfh_diag_environment() {
+    global $wpdb;
+    $hpos = class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' ) && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+
+    $t0 = microtime( true );
+    for ( $i = 0; $i < 20; $i++ ) {
+        $wpdb->get_var( 'SELECT 1' );
+    }
+    $latency_ms = ( microtime( true ) - $t0 ) / 20 * 1000;
+
+    $autoload = (int) $wpdb->get_var( "SELECT SUM(LENGTH(option_value)) FROM {$wpdb->options} WHERE autoload IN ('yes','on','auto','auto-on')" );
+
+    $meta_value_indexed = false;
+    foreach ( (array) $wpdb->get_results( "SHOW INDEX FROM {$wpdb->postmeta}" ) as $idx ) {
+        if ( isset( $idx->Column_name ) && $idx->Column_name === 'meta_value' ) {
+            $meta_value_indexed = true;
+        }
+    }
+
+    return array(
+        'PHP / WordPress / WooCommerce' => PHP_VERSION . ' / ' . get_bloginfo( 'version' ) . ' / ' . ( defined( 'WC_VERSION' ) ? WC_VERSION : '?' ),
+        'PHP memory limit'              => ini_get( 'memory_limit' ),
+        'Active plugins'                => count( (array) get_option( 'active_plugins', array() ) ),
+        'WooCommerce HPOS (custom order tables)' => $hpos ? 'Enabled' : 'Disabled (orders stored in wp_posts / wp_postmeta)',
+        'Persistent object cache'       => wp_using_ext_object_cache() ? 'Yes' : 'No (every request re-reads the DB)',
+        'Database round trip (avg of 20 x SELECT 1)' => round( $latency_ms, 2 ) . ' ms' . ( $latency_ms > 5 ? ' - HIGH: database looks remote or overloaded' : '' ),
+        'Autoloaded options size'       => round( $autoload / 1024 ) . ' KB' . ( $autoload > 1000000 ? ' - HIGH (over 1 MB is loaded on every page)' : '' ),
+        'Orders in wp_posts (shop_order)' => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'shop_order'" ),
+        'wp_postmeta rows (estimate)'   => wcfh_diag_table_rows( $wpdb->postmeta ),
+        'wc_orders rows (estimate)'     => wcfh_diag_table_rows( $wpdb->prefix . 'wc_orders' ),
+        'wc_orders_meta rows (estimate)' => wcfh_diag_table_rows( $wpdb->prefix . 'wc_orders_meta' ),
+        'Index on postmeta.meta_value'  => $meta_value_indexed ? 'Yes' : 'No (meta value searches scan the whole table)',
+    );
+}
+
+// Runs the same lookups the Hub dashboard and its search perform, each timed separately.
+function wcfh_diag_run( $term ) {
+    global $wpdb;
+    if ( ! defined( 'SAVEQUERIES' ) ) {
+        define( 'SAVEQUERIES', true );
+    }
+    $wpdb->queries = array();
+    $statuses      = array_keys( wc_get_order_statuses() );
+    $steps         = array();
+    $sample        = array();
+
+    $steps['list'] = wcfh_diag_step( 'Dashboard list (25 newest processing/completed/on-hold orders)', function() use ( &$sample ) {
+        $sample = wc_get_orders( array( 'type' => 'shop_order', 'status' => array( 'wc-processing', 'wc-completed', 'wc-on-hold' ), 'limit' => 25, 'orderby' => 'date', 'order' => 'DESC' ) );
+        return $sample;
+    } );
+
+    $steps['render'] = wcfh_diag_step( 'Reading the data shown in each of those 25 rows (items, products, meta, invoice)', function() use ( &$sample ) {
+        foreach ( $sample as $order ) {
+            $order->get_formatted_shipping_full_name();
+            $order->get_shipping_postcode();
+            foreach ( array( '_apc_consignment_number', '_apc_order_id', '_apc_location', '_apc_label_base64', '_wcfh_dn_sent_to', '_casafan_po_number', '_wcfh_ship_draft' ) as $key ) {
+                $order->get_meta( $key );
+            }
+            wcfh_get_order_invoice_number( $order );
+            foreach ( $order->get_items() as $item ) {
+                $product = $item->get_product();
+                if ( $product ) {
+                    $product->get_sku();
+                    $product->get_weight();
+                }
+            }
+        }
+        return count( $sample );
+    } );
+
+    $steps['today'] = wcfh_diag_step( "Today's labelled orders (pinned list, uncached)", function() {
+        return wcfh_query_todays_labeled_orders();
+    } );
+
+    if ( $term === '' && ! empty( $sample ) ) {
+        $term = (string) $sample[0]->get_order_number();
+    }
+    $found = array();
+    $steps['search_core'] = wcfh_diag_step( 'Search "' . $term . '": WooCommerce built-in search (all statuses, 100)', function() use ( $term, $statuses, &$found ) {
+        $found = wc_get_orders( array( 'type' => 'shop_order', 'status' => $statuses, 'limit' => 100, 'orderby' => 'date', 'order' => 'DESC', 's' => $term ) );
+        return $found;
+    } );
+    $meta_found = array();
+    $steps['search_meta'] = wcfh_diag_step( 'Search: reference lookups (consignment, PO, Xero, order no., post_content)', function() use ( $term, &$meta_found ) {
+        $meta_found = wcfh_find_orders_by_reference_meta( $term );
+        return $meta_found;
+    } );
+    $steps['search_filter'] = wcfh_diag_step( 'Search: filtering results by loading every item/product', function() use ( $term, &$found, &$meta_found ) {
+        return wcfh_filter_orders_by_search( array_merge( $found, $meta_found ), $term );
+    } );
+    $steps['dashboard_search'] = wcfh_diag_step( 'Search: whole dashboard search path incl. pinned list', function() use ( $term, $statuses ) {
+        $recent = wc_get_orders( array( 'type' => 'shop_order', 'status' => $statuses, 'limit' => 100, 'orderby' => 'date', 'order' => 'DESC', 's' => $term ) );
+        $recent = array_merge( $recent, wcfh_find_orders_by_reference_meta( $term ) );
+        $today  = wcfh_get_todays_labeled_orders( $term );
+        return array_merge( wcfh_filter_orders_by_search( $recent, $term ), wcfh_filter_orders_by_search( $today, $term ) );
+    } );
+
+    $slow = array();
+    foreach ( (array) $wpdb->queries as $q ) {
+        $slow[] = array( 'secs' => (float) $q[1], 'sql' => (string) $q[0], 'caller' => (string) $q[2] );
+    }
+    usort( $slow, function( $a, $b ) {
+        return $b['secs'] <=> $a['secs'];
+    } );
+
+    return array( 'term' => $term, 'steps' => $steps, 'slow' => array_slice( $slow, 0, 10 ) );
+}
+
+function wcfh_diag_recommendations( $env, $run ) {
+    $recs  = array();
+    $steps = $run['steps'];
+    $total = 0;
+    foreach ( $steps as $s ) {
+        $total += $s['secs'];
+    }
+    if ( $steps['search_meta']['secs'] > 1 ) {
+        $recs[] = 'The reference search (consignment / PO / Xero / order number) is a main cause: it runs ' . $steps['search_meta']['queries'] . ' separate queries, many using LIKE on the unindexed meta_value column and on post_content, so each one scans the whole table. Fix: a dedicated Hub index table (below) with proper indexes, or at minimum drop the LIKE variants and search exact values only.';
+    }
+    if ( $steps['search_filter']['secs'] > 1 || $steps['render']['secs'] > 1 ) {
+        $recs[] = 'Loading each order\'s items, products and meta in PHP is slow (' . round( $steps['search_filter']['secs'], 2 ) . 's to filter search results, ' . round( $steps['render']['secs'], 2 ) . 's to read 25 rows). Fix: store the searchable text (name, postcode, SKUs, PO, invoice, consignment) once per order in the index table and filter in SQL instead of in PHP.';
+    }
+    if ( $steps['today']['secs'] > 1 ) {
+        $recs[] = 'The "labelled today" pinned list takes ' . round( $steps['today']['secs'], 2 ) . 's per uncached load and also runs on every search. Fix: read it from the index table by booked_at.';
+    }
+    if ( strpos( (string) $env['Database round trip (avg of 20 x SELECT 1)'], 'HIGH' ) !== false ) {
+        $recs[] = 'Each database query is slow even when trivial, so the database is remote or overloaded. Because the Hub makes many queries per page, reducing the query count matters most; ask the host about database latency.';
+    }
+    if ( strpos( (string) $env['Persistent object cache'], 'No' ) === 0 ) {
+        $recs[] = 'There is no persistent object cache. Ask the host to enable Redis or Memcached (or install an object cache plugin): WooCommerce re-reads every order and meta row from the database on every request without it.';
+    }
+    if ( strpos( (string) $env['WooCommerce HPOS (custom order tables)'], 'Disabled' ) === 0 ) {
+        $recs[] = 'WooCommerce is storing orders in wp_posts/wp_postmeta. Enabling High-Performance Order Storage (WooCommerce > Settings > Advanced > Features) gives indexed order tables and is the biggest single WooCommerce-level speed-up. Test on staging first, as other plugins must be HPOS compatible.';
+    }
+    if ( strpos( (string) $env['Autoloaded options size'], 'HIGH' ) !== false ) {
+        $recs[] = 'The autoloaded options are over 1 MB, which slows every admin page. Review large autoloaded options (often from old plugins or cached data).';
+    }
+    if ( empty( $recs ) ) {
+        $recs[] = 'No single step stands out (total ' . round( $total, 2 ) . 's). Check the slowest queries below and the host\'s PHP/DB resources.';
+    }
+    return $recs;
+}
+
+function wcfh_render_diagnostics_page() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_die( 'Unauthorized.' );
+    }
+    $ran = isset( $_POST['wcfh_diag_run'] ) && check_admin_referer( 'wcfh_diag_run' );
+    $term = isset( $_POST['wcfh_diag_term'] ) ? sanitize_text_field( wp_unslash( $_POST['wcfh_diag_term'] ) ) : '';
+    echo '<div class="wrap"><h1>Hub Diagnostics</h1>';
+    echo '<p>Times the lookups the Hub dashboard and its search perform, checks the server set-up, and recommends fixes. Nothing is changed. It reads about 100 orders, so allow up to a minute on a slow site.</p>';
+    echo '<form method="post">';
+    wp_nonce_field( 'wcfh_diag_run' );
+    echo '<p><label>Search term to test (an order number, name, PO or consignment; blank uses your newest order): <input type="text" name="wcfh_diag_term" value="' . esc_attr( $term ) . '" class="regular-text"></label> ';
+    echo '<button type="submit" name="wcfh_diag_run" value="1" class="button button-primary">Run diagnostics</button></p></form>';
+
+    if ( $ran ) {
+        @set_time_limit( 300 );
+        $env = wcfh_diag_environment();
+        $run = wcfh_diag_run( $term );
+
+        echo '<h2>Server and database</h2><table class="widefat striped" style="max-width:900px"><tbody>';
+        foreach ( $env as $k => $v ) {
+            echo '<tr><th style="width:42%">' . esc_html( $k ) . '</th><td>' . esc_html( $v === null ? 'n/a' : (string) $v ) . '</td></tr>';
+        }
+        echo '</tbody></table>';
+
+        echo '<h2>Timed steps (search term: "' . esc_html( $run['term'] ) . '")</h2>';
+        echo '<p>Later steps can be faster because WordPress caches orders already loaded in this run, so slow early steps are the true cost.</p>';
+        echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>Step</th><th>Seconds</th><th>DB queries</th><th>Rows</th><th>Memory</th></tr></thead><tbody>';
+        foreach ( $run['steps'] as $s ) {
+            $colour = $s['secs'] > 2 ? '#b32d2e' : ( $s['secs'] > 0.5 ? '#b26200' : '#1e7e34' );
+            echo '<tr><td>' . esc_html( $s['label'] ) . ( $s['note'] !== '' ? ' <em>(error: ' . esc_html( $s['note'] ) . ')</em>' : '' ) . '</td>';
+            echo '<td style="color:' . esc_attr( $colour ) . ';font-weight:600">' . esc_html( number_format( $s['secs'], 3 ) ) . '</td>';
+            echo '<td>' . esc_html( $s['queries'] ) . '</td><td>' . esc_html( $s['rows'] === null ? '' : $s['rows'] ) . '</td><td>' . esc_html( size_format( max( 0, $s['mem'] ) ) ) . '</td></tr>';
+        }
+        echo '</tbody></table>';
+
+        echo '<h2>Slowest database queries</h2><table class="widefat striped"><thead><tr><th style="width:80px">Seconds</th><th>Query</th><th>Called from</th></tr></thead><tbody>';
+        foreach ( $run['slow'] as $q ) {
+            echo '<tr><td>' . esc_html( number_format( $q['secs'], 3 ) ) . '</td><td><code style="word-break:break-all">' . esc_html( mb_substr( $q['sql'], 0, 400 ) ) . '</code></td><td style="font-size:11px">' . esc_html( mb_substr( $q['caller'], -200 ) ) . '</td></tr>';
+        }
+        echo '</tbody></table>';
+
+        echo '<h2>Recommendations</h2><ol>';
+        foreach ( wcfh_diag_recommendations( $env, $run ) as $rec ) {
+            echo '<li style="max-width:900px;margin-bottom:8px">' . esc_html( $rec ) . '</li>';
+        }
+        echo '</ol>';
+
+        global $wpdb;
+        $table = $wpdb->prefix . 'wcfh_orders';
+        echo '<h2>Proposed fast Hub table</h2>';
+        echo '<p>One row per order holding everything the Hub shows and searches, kept up to date whenever an order is saved (plus a one-off backfill). The dashboard, search and pinned list would then be single indexed queries instead of loading hundreds of orders.</p>';
+        echo '<pre style="background:#fff;border:1px solid #ccd0d4;padding:12px;max-width:900px;overflow:auto">' . esc_html(
+"CREATE TABLE {$table} (
+  order_id BIGINT UNSIGNED NOT NULL,
+  order_number VARCHAR(40) NOT NULL DEFAULT '',
+  wc_status VARCHAR(20) NOT NULL DEFAULT '',
+  fulfillment_status VARCHAR(20) NOT NULL DEFAULT '',
+  date_created DATETIME NULL,
+  date_modified DATETIME NULL,
+  customer_name VARCHAR(190) NOT NULL DEFAULT '',
+  postcode VARCHAR(12) NOT NULL DEFAULT '',
+  po_number VARCHAR(60) NOT NULL DEFAULT '',
+  xero_invoice VARCHAR(60) NOT NULL DEFAULT '',
+  apc_consignment VARCHAR(40) NOT NULL DEFAULT '',
+  apc_order_id VARCHAR(40) NOT NULL DEFAULT '',
+  apc_location VARCHAR(10) NOT NULL DEFAULT '',
+  parcel_count SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  booked_at DATETIME NULL,
+  search_text TEXT NOT NULL,
+  PRIMARY KEY (order_id),
+  KEY wc_status_date (wc_status, date_created),
+  KEY fulfillment (fulfillment_status),
+  KEY booked_at (booked_at),
+  KEY po_number (po_number),
+  KEY xero_invoice (xero_invoice),
+  KEY apc_consignment (apc_consignment),
+  FULLTEXT KEY search_text (search_text)
+) {$wpdb->get_charset_collate()};"
+        ) . '</pre>';
+        echo '<p>Next step if you approve: build this table, fill it in the background, switch the dashboard and search to it, and fall back to the current lookups if a row is missing.</p>';
+    }
+    echo '</div>';
 }
 
 add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_update' );
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.32';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.0';
 }
 
 function wcfh_get_saved_github_token() {
