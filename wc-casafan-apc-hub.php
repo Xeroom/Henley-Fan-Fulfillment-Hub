@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.10
+ * Version: 2.38.11
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.10';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.11';
 }
 
 function wcfh_get_saved_github_token() {
@@ -751,6 +751,134 @@ function wcfh_handle_import_po_csv() {
     if ( $tmp === '' || ! is_uploaded_file( $tmp ) ) {
         $finish( 'error', 'No CSV file was uploaded.' );
     }
+    $handle = fopen( $tmp, 'r' );
+    $header = $handle ? fgetcsv( $handle ) : false;
+    if ( ! $header ) {
+        $finish( 'error', 'The file is empty or not a valid CSV. Save the spreadsheet as CSV and try again.' );
+    }
+    $header[0] = preg_replace( '/^\xEF\xBB\xBF/', '', (string) $header[0] );
+    $order_col = $po_col = $xero_col = null;
+    foreach ( $header as $index => $name ) {
+        $name = strtolower( trim( (string) $name ) );
+        if ( $order_col === null && preg_match( '/order/', $name ) ) {
+            $order_col = $index;
+        } elseif ( $xero_col === null && preg_match( '/xero|inv/', $name ) ) {
+            $xero_col = $index;
+        } elseif ( $po_col === null && preg_match( '/\bpo\b|purchase/', $name ) ) {
+            $po_col = $index;
+        }
+    }
+    if ( $order_col === null || $po_col === null ) {
+        $finish( 'error', 'Could not find the columns. The header row needs an "Order #" column and a "PO" column.' );
+    }
+
+    $updated  = 0;
+    $missing  = array();
+    while ( ( $row = fgetcsv( $handle ) ) !== false ) {
+        $order_ref = trim( ltrim( trim( (string) ( $row[ $order_col ] ?? '' ) ), '#' ) );
+        $po        = sanitize_text_field( trim( (string) ( $row[ $po_col ] ?? '' ) ) );
+        if ( $order_ref === '' || $po === '' ) {
+            continue;
+        }
+        $order = ctype_digit( $order_ref ) ? wc_get_order( absint( $order_ref ) ) : null;
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            $matches = wc_get_orders( array( 'limit' => 1, 'meta_key' => '_order_number', 'meta_value' => $order_ref ) );
+            $order   = ! empty( $matches ) ? $matches[0] : null;
+        }
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            $missing[] = $order_ref;
+            continue;
+        }
+        if ( ! preg_match( '/^(?:Casafan\s*)?PO/i', $po ) ) {
+            $po = 'Casafan PO ' . $po;
+        }
+        $order->update_meta_data( '_casafan_po_number', $po );
+        if ( $xero_col !== null && trim( (string) ( $row[ $xero_col ] ?? '' ) ) !== '' ) {
+            $order->update_meta_data( '_xero_invoice_number', sanitize_text_field( trim( $row[ $xero_col ] ) ) );
+        }
+        $order->add_order_note( sprintf( 'PO number %s imported from CSV.', $po ) );
+        $order->save();
+        $updated++;
+    }
+    fclose( $handle );
+
+    $message = sprintf( 'Imported PO numbers for %d order(s).', $updated );
+    if ( ! empty( $missing ) ) {
+        $message .= '<br>Orders not found: ' . esc_html( implode( ', ', array_slice( $missing, 0, 30 ) ) ) . ( count( $missing ) > 30 ? ' ...' : '' );
+    }
+    $finish( ! empty( $missing ) || $updated === 0 ? 'warning' : 'success', $message );
+}
+
+// Normalises "INV-6489", "inv 06489" and "6489" to the same key.
+function wcfh_normalize_invoice_key( $invoice ) {
+    return ltrim( strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', preg_replace( '/^\s*INV[-\s]*/i', '', (string) $invoice ) ) ), '0' );
+}
+
+// Maps normalised invoice key => orders, reading the invoice number exactly as the orders table shows it.
+function wcfh_build_xero_invoice_map() {
+    $map = array();
+    if ( function_exists( 'wp_raise_memory_limit' ) ) {
+        wp_raise_memory_limit( 'admin' );
+    }
+    if ( function_exists( 'set_time_limit' ) ) {
+        @set_time_limit( 300 );
+    }
+    $statuses = array_keys( wc_get_order_statuses() );
+    $page     = 1;
+    do {
+        $ids = (array) wc_get_orders( array(
+            'type'    => 'shop_order',
+            'status'  => $statuses,
+            'limit'   => 200,
+            'paged'   => $page,
+            'orderby' => 'ID',
+            'order'   => 'DESC',
+            'return'  => 'ids',
+        ) );
+        foreach ( $ids as $id ) {
+            $order = wc_get_order( $id );
+            if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+                continue;
+            }
+            $key = wcfh_normalize_invoice_key( wcfh_get_order_invoice_number( $order ) );
+            if ( $key !== '' ) {
+                $map[ $key ][] = $order;
+            }
+        }
+        $page++;
+    } while ( count( $ids ) === 200 && $page <= 100 );
+    return $map;
+}
+
+// Logged-out requests (expired session) otherwise get a blank page from admin-post.php.
+add_action( 'admin_post_nopriv_wcfh_import_po_by_xero_csv', 'wcfh_admin_post_session_expired' );
+add_action( 'admin_post_nopriv_wcfh_import_po_csv', 'wcfh_admin_post_session_expired' );
+add_action( 'admin_post_nopriv_wcfh_force_hub_update', 'wcfh_admin_post_session_expired' );
+function wcfh_admin_post_session_expired() {
+    wp_die(
+        'Your WordPress login session was not recognised for this request, so nothing was changed. Please <a href="' . esc_url( wp_login_url( admin_url( 'admin.php?page=wc-casafan-apc-settings' ) ) ) . '">log in again</a> and retry.',
+        'Session expired',
+        array( 'response' => 401 )
+    );
+}
+
+add_action( 'admin_post_wcfh_import_po_by_xero_csv', 'wcfh_handle_import_po_by_xero_csv' );
+function wcfh_handle_import_po_by_xero_csv() {
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! class_exists( 'WooCommerce' ) ) {
+        wp_die( 'Unauthorized.', '', array( 'response' => 403 ) );
+    }
+    check_admin_referer( 'wcfh_import_po_by_xero_csv' );
+
+    $finish = function( $type, $message ) {
+        set_transient( 'wcfh_po_import_' . get_current_user_id(), array( 'type' => $type, 'message' => $message ), 300 );
+        wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-settings' ) );
+        exit;
+    };
+
+    $tmp = isset( $_FILES['po_csv']['tmp_name'] ) ? $_FILES['po_csv']['tmp_name'] : '';
+    if ( $tmp === '' || ! is_uploaded_file( $tmp ) ) {
+        $finish( 'error', 'No CSV file was uploaded.' );
+    }
     $raw = (string) file_get_contents( $tmp );
     if ( strncmp( $raw, "\xFF\xFE", 2 ) === 0 || strncmp( $raw, "\xFE\xFF", 2 ) === 0 ) {
         $raw = mb_convert_encoding( $raw, 'UTF-8', 'UTF-16' );
@@ -786,7 +914,7 @@ function wcfh_handle_import_po_csv() {
         $finish( 'error', 'Could not find the columns. Headers seen: ' . esc_html( implode( ' | ', array_map( 'trim', $header ) ) ) . '. The header row needs a "Casa PO" column and a "Xero Invoice" column.' );
     }
 
-    $pairs = array();
+    $pairs     = array();
     $rows_read = 0;
     while ( ( $row = fgetcsv( $handle, 0, $delimiter ) ) !== false ) {
         $invoice = sanitize_text_field( trim( (string) ( $row[ $xero_col ] ?? '' ) ) );
@@ -804,14 +932,14 @@ function wcfh_handle_import_po_csv() {
     $missing   = array();
     $ambiguous = array();
     $repeated  = array();
-    foreach ( $pairs as $entries ) {
+    foreach ( $pairs as $key => $entries ) {
         $invoice = $entries[0][0];
         if ( count( $entries ) > 1 ) {
             $repeated[] = $invoice . ' (' . implode( ' / ', array_column( $entries, 1 ) ) . ')';
             continue;
         }
         $po      = $entries[0][1];
-        $matches = $invoice_map[ wcfh_normalize_invoice_key( $invoice ) ] ?? array();
+        $matches = $invoice_map[ $key ] ?? array();
         if ( empty( $matches ) ) {
             $missing[] = $invoice;
             continue;
