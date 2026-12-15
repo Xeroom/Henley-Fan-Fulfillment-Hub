@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.27
+ * Version: 2.38.28
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.27';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.28';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1705,10 +1705,23 @@ function wcfh_build_order_summary_html( $rows ) {
 
 function wcfh_order_items_summary( $order ) {
     $lines = array();
-    foreach ( $order->get_items() as $item ) {
+    // Partial shipments: use the items that were booked, falling back to the saved tick/qty selection.
+    $picked = json_decode( (string) $order->get_meta( '_wcfh_booked_items' ), true );
+    if ( ! is_array( $picked ) || empty( $picked ) ) {
+        $draft  = json_decode( (string) $order->get_meta( '_wcfh_ship_draft' ), true );
+        $picked = is_array( $draft ) && ! empty( $draft['items'] ) ? $draft['items'] : array();
+    }
+    foreach ( $order->get_items() as $item_id => $item ) {
         $product = is_object( $item ) && method_exists( $item, 'get_product' ) ? $item->get_product() : null;
         $sku     = $product && $product->get_sku() ? $product->get_sku() : 'NO-SKU';
-        $lines[] = sprintf( '%d x %s', (int) $item->get_quantity(), $sku );
+        $qty     = (int) $item->get_quantity();
+        if ( isset( $picked[ $item_id ] ) && is_array( $picked[ $item_id ] ) ) {
+            if ( empty( $picked[ $item_id ]['include'] ) ) {
+                continue;
+            }
+            $qty = min( $qty, max( 1, (int) ( $picked[ $item_id ]['qty'] ?? $qty ) ) );
+        }
+        $lines[] = sprintf( '%d x %s', $qty, $sku );
     }
     return implode( "\n", $lines );
 }
@@ -4541,6 +4554,9 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             }
             $order->update_meta_data( '_apc_location', $location['key'] );
             $order->update_meta_data( '_apc_parcel_count', $num_pieces );
+            if ( ! empty( $item_selection ) ) {
+                $order->update_meta_data( '_wcfh_booked_items', wp_json_encode( $item_selection ) );
+            }
             $order->delete_meta_data( '_apc_labels_emailed_to' );
             if ( $waybill ) {
                 $order->update_meta_data( '_apc_consignment_number', wcfh_normalize_waybill( $waybill ) );
