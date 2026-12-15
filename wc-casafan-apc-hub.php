@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.27
+ * Version: 2.38.29
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.27';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.29';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1026,6 +1026,17 @@ function wcfh_normalize_waybill( $raw_waybill ) {
         return '00' . $clean;
     }
     return $clean;
+}
+
+// Collection contact email: the first despatcher email for the location, else the Casafan email.
+function wcfh_get_collection_email( $location ) {
+    foreach ( preg_split( '/[\s,;]+/', (string) ( $location['despatch_email'] ?? '' ) ) as $candidate ) {
+        $email = sanitize_email( $candidate );
+        if ( $email !== '' && is_email( $email ) ) {
+            return substr( $email, 0, 60 );
+        }
+    }
+    return sanitize_email( (string) get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) );
 }
 
 // Helper: Build Default Delivery Instructions
@@ -4455,7 +4466,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 'Contact'      => array(
                     'PersonName'  => $collection_name,
                     'PhoneNumber' => wcfh_apc_clean_text( $collection['phone'], 20 ),
-                    'Email'       => sanitize_email( (string) get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) ),
+                    'Email'       => wcfh_get_collection_email( $location ),
                 ),
             );
         }
