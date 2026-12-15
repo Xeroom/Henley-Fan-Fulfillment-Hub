@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.38.20
+ * Version: 2.38.21
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -38,7 +38,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.20';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.38.21';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1049,6 +1049,76 @@ function wcfh_build_delivery_instructions( $order, $override = null ) {
     return $note . $suffix;
 }
 
+// Collects every base64 PDF label in an APC response (one per parcel), de-duplicated, in order.
+function wcfh_extract_all_labels_from_response( $data, $raw_body ) {
+    $found = array();
+    $add   = function( $value ) use ( &$found ) {
+        $clean = preg_replace( '/^data:application\/pdf;base64,/i', '', trim( (string) $value ) );
+        $clean = preg_replace( '/\s+/', '', $clean );
+        if ( strlen( $clean ) > 200 && ! in_array( $clean, $found, true ) ) {
+            $decoded = base64_decode( $clean, true );
+            if ( $decoded !== false && strpos( $decoded, '%PDF' ) === 0 ) {
+                $found[] = $clean;
+            }
+        }
+    };
+    if ( is_array( $data ) ) {
+        $keys_to_check = array( 'label', 'labels', 'base64label', 'labeldata', 'pdf', 'content', 'image', 'data', 'document', 'file' );
+        $iterator      = new RecursiveIteratorIterator( new RecursiveArrayIterator( $data ) );
+        foreach ( $iterator as $key => $value ) {
+            if ( is_string( $value ) ) {
+                $trimmed = trim( $value );
+                if ( strpos( $trimmed, 'JVBERi0' ) === 0 || in_array( strtolower( (string) $key ), $keys_to_check, true ) ) {
+                    $add( $trimmed );
+                }
+            }
+        }
+    }
+    if ( empty( $found ) && preg_match_all( '/(JVBERi0[A-Za-z0-9+\/=\r\n]+)/', (string) $raw_body, $m ) ) {
+        foreach ( $m[1] as $candidate ) {
+            $add( $candidate );
+        }
+    }
+    return $found;
+}
+
+// Saves the first label as the main PDF and any further parcel labels as extras.
+function wcfh_store_label_set( $order, $labels ) {
+    if ( empty( $labels ) ) {
+        return;
+    }
+    $order->update_meta_data( '_apc_label_base64', $labels[0] );
+    if ( count( $labels ) > 1 ) {
+        $order->update_meta_data( '_apc_label_extra', wp_json_encode( array_slice( $labels, 1 ) ) );
+    } else {
+        $order->delete_meta_data( '_apc_label_extra' );
+    }
+}
+
+// Returns every parcel label PDF (base64) for an order: the main label plus any extras.
+function wcfh_get_order_pdf_base64_list( $order, &$debug_log = array() ) {
+    // A multi-box order cached with a single label may predate extra-label support: refetch once from APC.
+    if ( absint( $order->get_meta( '_apc_parcel_count' ) ) > 1 && (string) $order->get_meta( '_apc_label_extra' ) === '' && (string) $order->get_meta( '_apc_label_refetched' ) === '' ) {
+        $order->delete_meta_data( '_apc_label_base64' );
+        $order->update_meta_data( '_apc_label_refetched', '1' );
+        $order->save();
+    }
+    $first = wcfh_get_order_pdf_base64( $order, $debug_log );
+    if ( $first === '' ) {
+        return array();
+    }
+    $list   = array( $first );
+    $extras = json_decode( (string) $order->get_meta( '_apc_label_extra' ), true );
+    if ( is_array( $extras ) ) {
+        foreach ( $extras as $extra ) {
+            if ( is_string( $extra ) && $extra !== '' ) {
+                $list[] = $extra;
+            }
+        }
+    }
+    return $list;
+}
+
 // Helper: Fetch & Cache Single Order Zebra PDF Base64 from APC Hypaship
 function wcfh_get_order_pdf_base64( $order, &$debug_log = array() ) {
     $cached = (string) $order->get_meta( '_apc_label_base64' );
@@ -1116,16 +1186,12 @@ function wcfh_get_order_pdf_base64( $order, &$debug_log = array() ) {
                 $order->save();
                 return $b64;
             }
-            $json = json_decode( $body, true );
-            $b64  = wcfh_extract_label_from_response( $json, $body );
-            if ( ! empty( $b64 ) ) {
-                $clean_b64 = preg_replace( '/^data:application\/pdf;base64,/i', '', trim( $b64 ) );
-                $decoded   = base64_decode( $clean_b64, true );
-                if ( $decoded !== false && strpos( $decoded, '%PDF' ) === 0 ) {
-                    $order->update_meta_data( '_apc_label_base64', $clean_b64 );
-                    $order->save();
-                    return $clean_b64;
-                }
+            $json       = json_decode( $body, true );
+            $all_labels = wcfh_extract_all_labels_from_response( $json, $body );
+            if ( ! empty( $all_labels ) ) {
+                wcfh_store_label_set( $order, $all_labels );
+                $order->save();
+                return $all_labels[0];
             }
             $debug_log[] = $url . ' => HTTP ' . $code . ' (no PDF inside: ' . substr( wp_strip_all_tags( $body ), 0, 140 ) . ')';
         } else {
@@ -1162,6 +1228,11 @@ function wcfh_handle_download_apc_label() {
             '<p><a href="javascript:location.reload();" class="button button-primary">↻ Refresh &amp; Retry Label Download</a></p>' .
             '<hr><p style="font-size:11px; color:#666;"><strong>Debug trace:</strong><br>' . esc_html( implode( ' | ', $debug_log ) ) . '</p>'
         );
+    }
+
+    if ( ! empty( $order->get_meta( '_apc_label_extra' ) ) ) {
+        wp_safe_redirect( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_print_batch_labels&order_ids=' . $order_id ), 'wcfh_print_batch_nonce' ) );
+        exit;
     }
 
     $pdf_binary = base64_decode( $base64_label );
@@ -1202,13 +1273,15 @@ function wcfh_handle_print_batch_labels() {
             continue;
         }
         $log = array();
-        $b64 = wcfh_get_order_pdf_base64( $order, $log );
-        if ( ! empty( $b64 ) ) {
-            $labels_data[] = array(
-                'order_number' => $order->get_order_number(),
-                'waybill'      => $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ),
-                'b64'          => $b64,
-            );
+        $b64_list = wcfh_get_order_pdf_base64_list( $order, $log );
+        if ( ! empty( $b64_list ) ) {
+            foreach ( $b64_list as $b64 ) {
+                $labels_data[] = array(
+                    'order_number' => $order->get_order_number(),
+                    'waybill'      => $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ),
+                    'b64'          => $b64,
+                );
+            }
         } else {
             $missing[] = '#' . $order->get_order_number();
         }
@@ -1404,9 +1477,10 @@ function wcfh_get_apc_label_email_data( $order_ids ) {
             return new WP_Error( 'wcfh_missing_consignment', sprintf( 'Order #%s has no active APC consignment.', $order->get_order_number() ) );
         }
 
-        $debug_log = array();
-        $base64    = wcfh_get_order_pdf_base64( $order, $debug_log );
-        $pdf       = $base64 !== '' ? base64_decode( $base64, true ) : false;
+        $debug_log   = array();
+        $base64_list = wcfh_get_order_pdf_base64_list( $order, $debug_log );
+        $base64      = $base64_list ? $base64_list[0] : '';
+        $pdf         = $base64 !== '' ? base64_decode( $base64, true ) : false;
         if ( $pdf === false || strpos( $pdf, '%PDF' ) !== 0 ) {
             return new WP_Error( 'wcfh_missing_label', sprintf( 'A valid APC label PDF is not available for order #%s.', $order->get_order_number() ) );
         }
@@ -1422,10 +1496,12 @@ function wcfh_get_apc_label_email_data( $order_ids ) {
 
         $customer_name = $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name();
         $postcode      = $order->get_shipping_postcode() ?: $order->get_billing_postcode();
-        $labels[]      = array(
-            'order_number' => (string) $order->get_order_number(),
-            'b64'          => $base64,
-        );
+        foreach ( $base64_list as $label_b64 ) {
+            $labels[] = array(
+                'order_number' => (string) $order->get_order_number(),
+                'b64'          => $label_b64,
+            );
+        }
         $rows[] = array(
             'order_number'  => (string) $order->get_order_number(),
             'customer_name' => (string) $customer_name,
@@ -4348,8 +4424,10 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             }
 
             $order->delete_meta_data( '_apc_label_base64' );
+            $order->delete_meta_data( '_apc_label_extra' );
             $order->delete_meta_data( '_apc_last_cancelled_consignment' );
-            $base64_label = wcfh_extract_label_from_response( $data, $resp_body );
+            $all_labels   = wcfh_extract_all_labels_from_response( $data, $resp_body );
+            $base64_label = ! empty( $all_labels ) ? $all_labels[0] : '';
 
             if ( $apc_order_id ) {
                 $order->update_meta_data( '_apc_order_id', $apc_order_id );
@@ -4361,8 +4439,8 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
                 $order->update_meta_data( '_apc_consignment_number', wcfh_normalize_waybill( $waybill ) );
             }
             $order->update_meta_data( '_apc_booked_at', current_time( 'mysql' ) );
-            if ( $base64_label ) {
-                $order->update_meta_data( '_apc_label_base64', $base64_label );
+            if ( ! empty( $all_labels ) ) {
+                wcfh_store_label_set( $order, $all_labels );
             }
 
             if ( empty( $base64_label ) ) {
@@ -4652,6 +4730,7 @@ function wcfh_ajax_cancel_apc_consignment() {
     $order->delete_meta_data( '_apc_order_id' );
     $order->delete_meta_data( '_apc_booked_at' );
     $order->delete_meta_data( '_apc_label_base64' );
+            $order->delete_meta_data( '_apc_label_extra' );
     $order->update_meta_data( '_apc_last_cancelled_consignment', $cancelled_ref );
     $order->update_meta_data( '_apc_cancelled_at', current_time( 'mysql' ) );
 
@@ -4925,6 +5004,7 @@ function wcfh_ajax_sync_apc_statuses() {
             $order->delete_meta_data( '_apc_order_id' );
             $order->delete_meta_data( '_apc_booked_at' );
             $order->delete_meta_data( '_apc_label_base64' );
+            $order->delete_meta_data( '_apc_label_extra' );
             $order->update_meta_data( '_apc_last_cancelled_consignment', $ref );
             $order->update_meta_data( '_apc_cancelled_at', current_time( 'mysql' ) );
             $order->add_order_note( sprintf( 'Detected manual cancellation of APC consignment %s via Fulfillment Hub sync.', $ref ) );
