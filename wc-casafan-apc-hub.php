@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.39.5
+ * Version: 2.39.7
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -18,7 +18,7 @@ function wcfh_register_admin_menus() {
     add_submenu_page(
         'woocommerce',
         'Henley Fan Fulfillment Hub',
-        'Henley Fan Fulfillment Hub',
+        'HFC FF Hub',
         'manage_woocommerce',
         'wc-casafan-apc-hub',
         'wcfh_render_dashboard_page'
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.5';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.7';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3948,6 +3948,16 @@ function wcfh_render_dashboard_page() {
             document.addEventListener('change', function(e) {
                 const box = e.target;
                 if (!box || !box.matches || !box.matches('input[name="order_ids[]"]') || !box.checked) { return; }
+                const row = box.closest('tr.wcfh-order-row');
+                const tbody = row ? row.parentNode : null;
+                if (row && tbody && !row.classList.contains('wcfh-today-labelled')) {
+                    row.classList.add('wcfh-today-labelled');
+                    tbody.insertBefore(row, tbody.firstElementChild);
+                    tbody.querySelectorAll('tr.wcfh-today-labelled').forEach(function(r, i) { r.classList.toggle('wcfh-today-alt', i % 2 === 1); });
+                    const counter = document.querySelector('#wcfh-pin-select-all');
+                    const counterEl = counter && counter.parentNode ? counter.parentNode.querySelector('strong') : null;
+                    if (counterEl) { counterEl.textContent = tbody.querySelectorAll('tr.wcfh-today-labelled').length; }
+                }
                 const body = new URLSearchParams();
                 body.append('action', 'wcfh_pin_order');
                 body.append('nonce', pinNonce);
