@@ -24,6 +24,7 @@ function wcfh_dhl_settings() {
         'zip'            => '',
         'client_id'      => '',
         'client_secret'  => '',
+        'gmail_account'  => '',
         'notify_to'      => get_option( 'admin_email' ),
         'subject_filter' => 'tracking number',
     ) );
@@ -302,6 +303,7 @@ add_action( 'admin_post_wcfh_dhl_save', function () {
         'appname'        => sanitize_text_field( $in['appname'] ?? '' ),
         'zip'            => sanitize_text_field( $in['zip'] ?? '' ),
         'client_id'      => sanitize_text_field( $in['client_id'] ?? '' ),
+        'gmail_account'  => sanitize_email( $in['gmail_account'] ?? '' ),
         'notify_to'      => sanitize_email( $in['notify_to'] ?? '' ) ?: get_option( 'admin_email' ),
         'subject_filter' => sanitize_text_field( $in['subject_filter'] ?? '' ) ?: 'tracking number',
     );
@@ -336,15 +338,19 @@ add_action( 'admin_post_wcfh_dhl_connect', function () {
     if ( ! $s['client_id'] || ! $s['client_secret'] ) {
         wcfh_dhl_back( 'Save the Google client ID and secret first.' );
     }
-    wp_redirect( 'https://accounts.google.com/o/oauth2/v2/auth?' . http_build_query( array(
+    $args = array(
         'client_id'     => $s['client_id'],
         'redirect_uri'  => wcfh_dhl_redirect_uri(),
         'response_type' => 'code',
         'scope'         => 'https://www.googleapis.com/auth/gmail.readonly',
         'access_type'   => 'offline',
-        'prompt'        => 'consent',
+        'prompt'        => 'select_account consent',
         'state'         => wp_create_nonce( 'wcfh_dhl_oauth' ),
-    ) ) );
+    );
+    if ( $s['gmail_account'] ) {
+        $args['login_hint'] = $s['gmail_account'];
+    }
+    wp_redirect( 'https://accounts.google.com/o/oauth2/v2/auth?' . http_build_query( $args ) );
     exit;
 } );
 
@@ -441,6 +447,7 @@ function wcfh_dhl_render_page() {
     $row( 'DHL API key', '<input type="password" name="api_key" class="regular-text" autocomplete="off" ' . $secret( $s['api_key'] ) . '>' );
     $row( 'DHL business login (Parcel DE only)', '<input type="text" name="appname" value="' . esc_attr( $s['appname'] ) . '" placeholder="user" autocomplete="off"> <input type="password" name="app_password" autocomplete="off" ' . $secret( $s['app_password'] ) . '>' );
     $row( 'Recipient postcode (Parcel DE, optional)', '<input type="text" name="zip" value="' . esc_attr( $s['zip'] ) . '">' );
+    $row( 'Gmail account to read', '<input type="email" name="gmail_account" class="regular-text" value="' . esc_attr( $s['gmail_account'] ) . '" placeholder="peter@henleyfan.com"> <span class="description">Save, then click Connect Gmail; Google will pre-select this account.</span>' );
     $row( 'Email results to', '<input type="email" name="notify_to" class="regular-text" value="' . esc_attr( $s['notify_to'] ) . '">' );
     $row( 'Email subject contains', '<input type="text" name="subject_filter" class="regular-text" value="' . esc_attr( $s['subject_filter'] ) . '">' );
     $row( 'Google OAuth client ID', '<input type="text" name="client_id" class="large-text" value="' . esc_attr( $s['client_id'] ) . '">' );
