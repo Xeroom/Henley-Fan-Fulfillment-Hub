@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.40.7
+ * Version: 2.41.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.7';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.41.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3097,6 +3097,43 @@ function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
         : sprintf( 'APC manifest %s created for %d consignment(s). Preview Manifest and Email Manifest always cover every order labelled today.', $ref, count( $data['rows'] ) );
 }
 
+// Emails the manifest PDF downloaded from APC/Hypaship (which includes any manual additions) instead of the Hub-built one.
+function wcfh_email_uploaded_apc_manifest( $location_key ) {
+    $location = wcfh_get_apc_location_config( $location_key );
+    $file     = isset( $_FILES['wcfh_apc_manifest_pdf'] ) ? $_FILES['wcfh_apc_manifest_pdf'] : null;
+    if ( ! $file || (int) $file['error'] !== UPLOAD_ERR_OK || ! is_uploaded_file( $file['tmp_name'] ) ) {
+        return new WP_Error( 'wcfh_manifest_upload', 'Choose the APC manifest PDF to send first.' );
+    }
+    if ( (int) $file['size'] > 10 * MB_IN_BYTES || file_get_contents( $file['tmp_name'], false, null, 0, 5 ) !== '%PDF-' ) {
+        return new WP_Error( 'wcfh_manifest_upload', 'The file must be a PDF under 10MB.' );
+    }
+    $recipients = wcfh_get_apc_despatch_recipients( $location );
+    if ( is_wp_error( $recipients ) ) {
+        return $recipients;
+    }
+    $temp_dir = trailingslashit( get_temp_dir() ) . 'wcfh-manifest-' . wp_generate_uuid4();
+    if ( ! mkdir( $temp_dir, 0700 ) ) {
+        return new WP_Error( 'wcfh_temp_dir_failed', 'Could not create a temporary directory for the manifest.' );
+    }
+    $temp_path = trailingslashit( $temp_dir ) . 'APC-Manifest-' . current_time( 'Ymd-Hi' ) . '.pdf';
+    move_uploaded_file( $file['tmp_name'], $temp_path );
+    $headers = array( 'Content-Type: text/html; charset=UTF-8' );
+    foreach ( wcfh_get_despatch_cc_emails( $recipients ) as $cc_email ) {
+        $headers[] = 'Cc: ' . $cc_email;
+    }
+    $body = wcfh_build_despatch_email_html( 'the APC collection manifest', '<p>The APC collection manifest from Hypaship is attached.</p>' );
+    $sent = wp_mail( $recipients, sprintf( 'APC manifest %s for %s', current_time( 'd/m/Y' ), $location['name'] ), $body, $headers, array( $temp_path ) );
+    if ( file_exists( $temp_path ) ) {
+        unlink( $temp_path );
+    }
+    rmdir( $temp_dir );
+    if ( ! $sent ) {
+        return new WP_Error( 'wcfh_manifest_email_failed', sprintf( 'WordPress could not email the manifest to %s. Check the WordPress mail configuration.', implode( ', ', $recipients ) ) );
+    }
+
+    return sprintf( 'Success! The APC manifest PDF was emailed to %s (%s).', $location['name'], implode( ', ', $recipients ) );
+}
+
 function wcfh_get_manual_pinned_ids() {
     $manual = get_user_meta( get_current_user_id(), 'wcfh_pinned_manual', true );
     return ( is_array( $manual ) && ( $manual['date'] ?? '' ) === current_time( 'Y-m-d' ) ) ? array_map( 'absint', (array) ( $manual['ids'] ?? array() ) ) : array();
@@ -3253,7 +3290,15 @@ function wcfh_render_dashboard_page() {
         if ( in_array( $action, array( 'create_manifest', 'email_manifest' ), true ) ) {
             $order_ids = wcfh_manifest_order_ids_or_today( $order_ids, $action === 'email_manifest' ? 'email' : 'create' );
         }
-        if ( empty( $order_ids ) ) {
+        if ( $action === 'email_apc_manifest_pdf' ) {
+            $result = wcfh_email_uploaded_apc_manifest( isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1' );
+            if ( is_wp_error( $result ) ) {
+                $notice_message = $result->get_error_message();
+                $notice_type    = 'error';
+            } else {
+                $notice_message = $result;
+            }
+        } elseif ( empty( $order_ids ) ) {
             $notice_message = 'Please select at least one order using the checkboxes on the left.';
             $notice_type    = 'error';
         } elseif ( $action === 'send_casafan_po' ) {
@@ -3493,7 +3538,7 @@ function wcfh_render_dashboard_page() {
             </li>
         </ul>
 
-        <form method="post" action="<?php echo esc_url( add_query_arg( 'view', $current_view, $base_page_url ) ); ?>" id="wcfh-main-form">
+        <form method="post" action="<?php echo esc_url( add_query_arg( 'view', $current_view, $base_page_url ) ); ?>" id="wcfh-main-form" enctype="multipart/form-data">
             <?php wp_nonce_field( 'wcfh_bulk_action_nonce' ); ?>
 
             <!-- Action Panels -->
@@ -3578,6 +3623,14 @@ function wcfh_render_dashboard_page() {
                         <button type="submit" name="wcfh_action" value="email_manifest" class="button">
                             ✉ Email Manifest
                         </button>
+                    </div>
+                    <div class="wcfh-panel-row">
+                        <strong>APC manifest PDF:</strong>
+                        <input type="file" name="wcfh_apc_manifest_pdf" accept="application/pdf,.pdf">
+                        <button type="submit" name="wcfh_action" value="email_apc_manifest_pdf" class="button button-primary">
+                            ✉ Email APC Manifest PDF
+                        </button>
+                        <span class="description">Download the manifest from Hypaship (includes manual additions) and send that instead.</span>
                     </div>
                 </div>
 
