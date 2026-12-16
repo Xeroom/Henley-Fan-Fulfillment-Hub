@@ -5,7 +5,10 @@ Config (environment variables):
   IMAP_HOST, IMAP_USER, IMAP_PASSWORD   mailbox that receives the CasaFan emails
   SMTP_HOST, SMTP_USER, SMTP_PASSWORD   outgoing mail (SMTP_PORT default 587, STARTTLS)
   NOTIFY_TO                             who gets the delivery date
-  DHL_API_KEY                           key from developer.dhl.com (Shipment Tracking - Unified)
+  DHL_API_KEY                           key from developer.dhl.com
+  DHL_API                               "parcel_de" (default) or "unified" (Shipment Tracking - Unified)
+  DHL_APPNAME, DHL_APP_PASSWORD         DHL business tracking login (parcel_de only)
+  DHL_ZIP                               recipient postcode (parcel_de, optional)
   SUBJECT_FILTER                        default "tracking number"
 Usage: dhl_tracker.py [--tracking-number N]   (the flag skips IMAP and just looks one up)
 """
@@ -17,12 +20,15 @@ import os
 import re
 import smtplib
 import sys
+import xml.etree.ElementTree as ET
 import urllib.error
+import urllib.parse
 import urllib.request
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 
 TRACKING_RE = re.compile(r"\b(\d{20}|\d{12,14}|[A-Z]{2}\d{9}[A-Z]{2})\b")
+PARCEL_DE_URL = "https://api-eu.dhl.com/parcel/de/tracking/v0/shipments"
 DHL_URL = "https://api-eu.dhl.com/track/shipments?trackingNumber={}"
 
 
@@ -33,7 +39,38 @@ def env(name, default=None, required=True):
     return value
 
 
+def lookup_parcel_de(tracking_number):
+    xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?><data appname="{env("DHL_APPNAME")}" '
+        f'password="{env("DHL_APP_PASSWORD")}" request="d-get-piece-detail" language-code="en" '
+        f'piece-code="{tracking_number}" zip-code="{env("DHL_ZIP", "", False)}"/>'
+    )
+    url = PARCEL_DE_URL + "?" + urllib.parse.urlencode({"xml": xml})
+    req = urllib.request.Request(url, headers={"DHL-API-Key": env("DHL_API_KEY")})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        root = ET.fromstring(resp.read())
+    if root.get("code") not in (None, "0"):
+        return {"found": False}
+    shipment = next((e for e in root.iter("data") if e.get("name") == "piece-shipment"), None)
+    if shipment is None:
+        return {"found": False}
+    attrs = shipment.attrib
+    events = [e.attrib for e in shipment.iter("data") if e.get("name") == "piece-event"]
+    last = events[-1] if events else {}
+    estimated = next((v for k, v in attrs.items() if "estimated" in k and v), None)
+    return {
+        "found": True,
+        "status": attrs.get("short-status") or attrs.get("status") or last.get("event-status") or "Unknown",
+        "status_time": attrs.get("status-timestamp") or last.get("event-timestamp"),
+        "estimated": estimated or attrs.get("delivery-date"),
+        "remark": "",
+        "delivered": attrs.get("delivery-event-flag") == "1",
+    }
+
+
 def lookup_dhl(tracking_number):
+    if env("DHL_API", "parcel_de", False) == "parcel_de":
+        return lookup_parcel_de(tracking_number)
     req = urllib.request.Request(
         DHL_URL.format(tracking_number),
         headers={"DHL-API-Key": env("DHL_API_KEY"), "Accept": "application/json"},
