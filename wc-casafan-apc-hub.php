@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.43.2
+ * Version: 2.43.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -671,7 +671,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.43.2';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.43.3';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3762,6 +3762,7 @@ function wcfh_render_dashboard_page() {
         }
     }
 
+    $search_match_ids = $server_search !== '' ? array_map( function( $o ) { return $o->get_id(); }, array_filter( $orders, 'is_object' ) ) : array();
     // Orders labelled today are pinned to the top of every view/search and highlighted.
     $pinned_orders = array();
     $cleared       = get_user_meta( get_current_user_id(), 'wcfh_pinned_cleared', true );
@@ -3839,7 +3840,7 @@ function wcfh_render_dashboard_page() {
 
         <div id="wcfh-ajax-notices" aria-live="polite"></div>
         <?php if ( $server_search !== '' ) : ?>
-            <div class="notice notice-info inline"><p>Search for <strong><?php echo esc_html( $server_search ); ?></strong> found <strong><?php echo count( $orders ); ?></strong> order(s) across all statuses. <a href="<?php echo esc_url( $base_page_url ); ?>">Clear search</a></p></div>
+            <div class="notice notice-info inline"><p>Search for <strong><?php echo esc_html( $server_search ); ?></strong> found <strong><?php echo count( $search_match_ids ); ?></strong> matching order(s) across all statuses<?php echo count( $orders ) > count( $search_match_ids ) ? ' (plus ' . ( count( $orders ) - count( $search_match_ids ) ) . ' pinned order(s) shown at the top)' : ''; ?>. <a href="<?php echo esc_url( $base_page_url ); ?>">Clear search</a></p></div>
         <?php endif; ?>
 
         <!-- View Tabs -->
