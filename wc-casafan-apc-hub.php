@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.40.4
+ * Version: 2.40.5
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.4';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.5';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3527,6 +3527,8 @@ function wcfh_render_dashboard_page() {
                 .wcfh-today-labelled.wcfh-st-done > th, .wcfh-today-labelled.wcfh-st-done > td { background:#e3f4e8 !important; }
                 .wcfh-today-labelled.wcfh-st-done.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-st-done.wcfh-today-alt > td { background:#c8e8d2 !important; }
                 .wcfh-today-labelled.wcfh-st-done > th.check-column { box-shadow:inset 4px 0 0 #1e8e3e; }
+                .wcfh-unpin-row { display:none !important; margin-top:4px !important; }
+                .wcfh-today-labelled .wcfh-unpin-row { display:inline-block !important; }
                 .wcfh-dn-line.wcfh-dn-off { opacity:.5; text-decoration:line-through; }
                 .wcfh-despatch-strip { background:#fffbe6; border:1px solid #e0a800; border-radius:4px; padding:10px 14px; margin:0 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
             </style>
@@ -3827,6 +3829,7 @@ function wcfh_render_dashboard_page() {
                                         <strong><?php echo esc_html( $order->get_order_number() ); ?></strong>
                                     </a><br>
                                     <span class="wcfh-wc-status-label" style="font-size:11px; color:#666; text-transform:capitalize;"><?php echo esc_html( $order->get_status() ); ?></span>
+                                    <br><button type="button" class="button button-small wcfh-unpin-row">Remove from pinned</button>
                                 </td>
                                 <td><?php echo esc_html( $date_display ); ?></td>
                                 <td>
@@ -4010,6 +4013,26 @@ function wcfh_render_dashboard_page() {
                 fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, { method: 'POST', credentials: 'same-origin', body: body });
             });
             const removeTicked = document.getElementById('wcfh-pin-remove-ticked');
+            function unpinRows(rows) {
+                const body = new URLSearchParams();
+                body.append('action', 'wcfh_unpin_orders');
+                body.append('nonce', pinNonce);
+                rows.forEach(function(r) { body.append('order_ids[]', r.querySelector('input[name="order_ids[]"]').value); });
+                fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, { method: 'POST', credentials: 'same-origin', body: body })
+                    .then(function(res) { return res.json(); })
+                    .then(function(data) {
+                        if (!data || !data.success) { alert('Could not remove the orders from the pinned list.'); return; }
+                        rows.forEach(function(r) {
+                            r.classList.remove('wcfh-today-labelled', 'wcfh-today-alt');
+                            const cb = r.querySelector('input[name="order_ids[]"]');
+                            if (cb) { cb.checked = false; }
+                        });
+                        const pinned = document.querySelectorAll('tr.wcfh-today-labelled');
+                        pinned.forEach(function(r, i) { r.classList.toggle('wcfh-today-alt', i % 2 === 1); });
+                        const counter = removeTicked ? removeTicked.parentNode.querySelector('strong') : null;
+                        if (counter) { counter.textContent = pinned.length; }
+                    });
+            }
             if (removeTicked) {
                 removeTicked.addEventListener('click', function() {
                     const rows = Array.from(document.querySelectorAll('tr.wcfh-today-labelled')).filter(function(r) {
@@ -4017,26 +4040,13 @@ function wcfh_render_dashboard_page() {
                         return cb && cb.checked;
                     });
                     if (!rows.length) { alert('Tick the pinned orders you want to remove first.'); return; }
-                    const body = new URLSearchParams();
-                    body.append('action', 'wcfh_unpin_orders');
-                    body.append('nonce', pinNonce);
-                    rows.forEach(function(r) { body.append('order_ids[]', r.querySelector('input[name="order_ids[]"]').value); });
-                    fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, { method: 'POST', credentials: 'same-origin', body: body })
-                        .then(function(res) { return res.json(); })
-                        .then(function(data) {
-                            if (!data || !data.success) { alert('Could not remove the orders from the pinned list.'); return; }
-                            rows.forEach(function(r) {
-                                r.classList.remove('wcfh-today-labelled', 'wcfh-today-alt');
-                                const cb = r.querySelector('input[name="order_ids[]"]');
-                                if (cb) { cb.checked = false; }
-                            });
-                            const pinned = document.querySelectorAll('tr.wcfh-today-labelled');
-                            pinned.forEach(function(r, i) { r.classList.toggle('wcfh-today-alt', i % 2 === 1); });
-                            const counter = removeTicked.parentNode.querySelector('strong');
-                            if (counter) { counter.textContent = pinned.length; }
-                        });
+                    unpinRows(rows);
                 });
             }
+            document.addEventListener('click', function(e) {
+                const btn = e.target.closest('.wcfh-unpin-row');
+                if (btn) { unpinRows([btn.closest('tr')]); }
+            });
             const addTicked = document.getElementById('wcfh-pin-add-ticked');
             if (addTicked) {
                 addTicked.addEventListener('click', function() {
