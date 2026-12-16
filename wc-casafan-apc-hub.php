@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.40.0
+ * Version: 2.40.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3745,7 +3745,7 @@ function wcfh_render_dashboard_page() {
                                 $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' );
                                 $ship_draft    = json_decode( (string) $order->get_meta( '_wcfh_ship_draft' ), true );
                                 $ship_draft    = is_array( $ship_draft ) ? $ship_draft : array();
-                                $note_btn_html = '<button type="button" class="button button-small wcfh-dn-note-btn" data-order="' . esc_attr( $order->get_order_number() ) . '" title="Note to customer (printed on the delivery note and saved to the order)">📝 ' . ( $saved_dn_note !== '' ? 'Note ✓' : 'Note' ) . '</button>';
+                                $note_btn_html = '<button type="button" class="button button-small wcfh-dn-note-btn" data-order="' . esc_attr( $order->get_order_number() ) . '" title="Note/location (printed on the delivery note and saved to the order)">📝 ' . ( $saved_dn_note !== '' ? 'Note/location ✓' : 'Note/location' ) . '</button>';
                                                                 foreach ( $order->get_items() as $item ) {
                                     if ( ! is_object( $item ) || ! method_exists( $item, 'get_product' ) ) {
                                         continue;
@@ -3771,7 +3771,7 @@ function wcfh_render_dashboard_page() {
                                         esc_html( $item->get_name() ),
                                         esc_html( $sku ),
                                         esc_attr( $unit_w ),
-                                        empty( $items_html ) ? $note_btn_html : '',
+                                        $note_btn_html,
                                         $line_on ? 'checked' : '',
                                         $line_qty,
                                         $line_on ? '' : ' wcfh-dn-off'
@@ -4265,6 +4265,20 @@ function wcfh_render_dashboard_page() {
             }
         });
 
+        // PO and Xero invoice numbers are saved to the order as soon as they are typed.
+        document.addEventListener('change', function(e) {
+            const t = e.target;
+            const m = t && t.name ? t.name.match(/^(po_number|xero_invoice)\[(\d+)\]$/) : null;
+            if (!m) return;
+            const body = new URLSearchParams();
+            body.append('action', 'wcfh_save_order_ref');
+            body.append('nonce', shipDraftNonce);
+            body.append('order_id', m[2]);
+            body.append('field', m[1]);
+            body.append('value', t.value);
+            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body });
+        });
+
         function showAjaxNotice(type, message, label) {
             if (!ajaxNoticesEl) return;
             ajaxNoticesEl.innerHTML = '';
@@ -4345,7 +4359,7 @@ function wcfh_render_dashboard_page() {
                 if (!btn) return;
                 activeBtn = btn;
                 activeField = btn.closest('tr').querySelector('.wcfh-dn-note-field');
-                title.textContent = 'Note to customer - Order #' + btn.getAttribute('data-order');
+                title.textContent = 'Note/location - Order #' + btn.getAttribute('data-order');
                 area.value = activeField ? activeField.value : '';
                 modal.classList.add('open');
                 area.focus();
@@ -4356,7 +4370,8 @@ function wcfh_render_dashboard_page() {
             modal.querySelector('.wcfh-note-save').addEventListener('click', function() {
                 if (activeField && activeBtn) {
                     activeField.value = area.value.trim();
-                    activeBtn.textContent = '📝 ' + (activeField.value !== '' ? 'Note ✓' : 'Note');
+                    const btnText = '📝 ' + (activeField.value !== '' ? 'Note/location ✓' : 'Note/location');
+                    activeBtn.closest('tr').querySelectorAll('.wcfh-dn-note-btn').forEach(function(b) { b.textContent = btnText; });
                     const shown = activeBtn.closest('tr').querySelector('.wcfh-dn-note-display');
                     if (shown) {
                         shown.querySelector('span').textContent = activeField.value;
@@ -5136,6 +5151,22 @@ function wcfh_ajax_save_ship_draft() {
         $clean['weight'] = max( 0, round( (float) ( $raw['weight'] ?? 0 ), 1 ) );
     }
     $order->update_meta_data( '_wcfh_ship_draft', wp_json_encode( $clean ) );
+    $order->save();
+    wp_send_json_success();
+}
+
+add_action( 'wp_ajax_wcfh_save_order_ref', 'wcfh_ajax_save_order_ref' );
+function wcfh_ajax_save_order_ref() {
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! check_ajax_referer( 'wcfh_save_ship_draft', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
+    }
+    $order = wc_get_order( isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0 );
+    $field = isset( $_POST['field'] ) ? sanitize_key( wp_unslash( $_POST['field'] ) ) : '';
+    $keys  = array( 'po_number' => '_casafan_po_number', 'xero_invoice' => '_xero_invoice_number' );
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || ! isset( $keys[ $field ] ) ) {
+        wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
+    }
+    $order->update_meta_data( $keys[ $field ], sanitize_text_field( wp_unslash( isset( $_POST['value'] ) ? (string) $_POST['value'] : '' ) ) );
     $order->save();
     wp_send_json_success();
 }
