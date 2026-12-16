@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.43.0
+ * Version: 2.43.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -671,7 +671,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.43.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.43.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4098,8 +4098,10 @@ function wcfh_render_dashboard_page() {
                         </tr>
                     <?php else : ?>
                         <?php $pinned_row_no = 0; foreach ( $orders as $order ) :
+                            ob_start();
                             try {
                                 if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) || ! method_exists( $order, 'get_edit_order_url' ) ) {
+                                    ob_end_clean();
                                     continue;
                                 }
                                 $order_id     = $order->get_id();
@@ -4333,8 +4335,11 @@ function wcfh_render_dashboard_page() {
                                 </td>
                             </tr>
                         <?php
+                                ob_end_flush();
                             } catch ( Throwable $row_err ) {
-                                continue;
+                                ob_end_clean();
+                                // Show the failed order instead of silently dropping it from the list.
+                                echo '<tr class="wcfh-row-error"><td colspan="13" style="background:#fcf0f1;">Order <a href="' . esc_url( is_object( $order ) && method_exists( $order, 'get_edit_order_url' ) ? $order->get_edit_order_url() : '#' ) . '">#' . esc_html( is_object( $order ) && method_exists( $order, 'get_order_number' ) ? $order->get_order_number() : '?' ) . '</a> could not be displayed: ' . esc_html( $row_err->getMessage() ) . '</td></tr>';
                             }
                         endforeach; ?>
                         <tr id="wcfh-no-matching-rows" style="display: none;">
