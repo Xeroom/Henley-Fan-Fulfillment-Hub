@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.40.2
+ * Version: 2.40.3
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.2';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.3';
 }
 
 function wcfh_get_saved_github_token() {
@@ -818,7 +818,8 @@ function wcfh_query_todays_labeled_orders() {
 
         $booked_at         = (string) $order->get_meta( '_apc_booked_at' );
         $booked_today      = strpos( $booked_at, $today ) === 0;
-        $consignment_today = strpos( $consignment, $today_compact ) === 0;
+        // The waybill date is only a fallback for orders with no booking time; a booking made on an earlier day is never "today".
+        $consignment_today = $booked_at === '' && strpos( $consignment, $today_compact ) === 0;
 
         // Merely editing an already-labelled order today (PO, invoice, notes) must not pin it.
         if ( $booked_today || $consignment_today ) {
@@ -5713,7 +5714,9 @@ function wcfh_ajax_sync_apc_statuses() {
         if ( $recovered_order_id !== '' ) {
             $order->update_meta_data( '_apc_order_id', $recovered_order_id );
         }
-        $order->update_meta_data( '_apc_booked_at', current_time( 'mysql' ) );
+        // A restored consignment keeps its original booking day (the waybill starts with it) so it doesn't land on today's manifest.
+        $booked_day = preg_match( '/^(20\d{2})(\d{2})(\d{2})/', $waybill, $day_m ) && checkdate( (int) $day_m[2], (int) $day_m[3], (int) $day_m[1] ) ? sprintf( '%s-%s-%s 00:00:00', $day_m[1], $day_m[2], $day_m[3] ) : current_time( 'mysql' );
+        $order->update_meta_data( '_apc_booked_at', $booked_day );
         $order->delete_meta_data( '_apc_last_cancelled_consignment' );
         $order->delete_meta_data( '_apc_cancelled_at' );
         $order->add_order_note( sprintf( 'Restored active APC consignment %s during Fulfillment Hub sync recovery.', $waybill ) );
