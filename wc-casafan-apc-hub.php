@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.43.1
+ * Version: 2.43.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -671,7 +671,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.43.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.43.2';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4197,6 +4197,7 @@ function wcfh_render_dashboard_page() {
                                 data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), wcfh_get_order_invoice_number( $order ) ) ) ) ) ); ?>"
                                 data-order-number="<?php echo esc_attr( strtolower( (string) $order->get_order_number() ) ); ?>"
                                 data-customer="<?php echo esc_attr( strtolower( (string) $customer_name ) ); ?>"
+                                data-extra="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_formatted_billing_full_name(), $order->get_billing_company(), $order->get_shipping_company(), $order->get_billing_email(), $order->get_billing_phone(), $order->get_billing_postcode(), $order->get_billing_address_1(), $order->get_shipping_address_1() ) ) ) ) ); ?>"
                                 data-postcode="<?php echo esc_attr( strtolower( (string) $postcode ) ); ?>"
                                 data-skus="<?php echo esc_attr( strtolower( implode( ' ', $skus_list ) ) ); ?>"
                                 data-wc-status="<?php echo esc_attr( $wc_status ); ?>"
@@ -4490,14 +4491,13 @@ function wcfh_render_dashboard_page() {
                 const refs              = row.getAttribute('data-refs') || '';
                 const fulfillmentStatus = row.getAttribute('data-fulfillment-status') || '';
                 const wcStatus          = row.getAttribute('data-wc-status') || '';
+                const extra             = row.getAttribute('data-extra') || '';
+                const haystack          = [orderNum, customer, postcode, skus, refs, extra].join(' ');
 
+                // Every typed word must appear somewhere on the row (billing name, email, address... as well as the shown fields), matching the server search.
                 const matchesSearch = !normalizedQuery ||
-                    orderNum.includes(normalizedQuery) ||
-                    customer.includes(normalizedQuery) ||
-                    postcode.includes(normalizedQuery) ||
                     (compactQuery && compactPostcode.includes(compactQuery)) ||
-                    skus.includes(normalizedQuery) ||
-                    refs.includes(normalizedQuery);
+                    normalizedQuery.split(/\s+/).every(function(word) { return haystack.includes(word); });
 
                 const matchesFulfillment = (fulfillmentValue === 'all') || (fulfillmentStatus === fulfillmentValue);
                 const matchesWcStatus    = (wcStatusValue === 'all') || (wcStatus === wcStatusValue);
