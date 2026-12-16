@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.41.0
+ * Version: 2.42.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -41,6 +41,232 @@ function wcfh_register_admin_menus() {
         'wc-casafan-apc-diagnostics',
         'wcfh_render_diagnostics_page'
     );
+}
+
+// ---- Hub index table: one row per order so search and the dashboard use indexed lookups instead of scanning order meta. ----
+function wcfh_index_table() {
+    global $wpdb;
+    return $wpdb->prefix . 'wcfh_orders';
+}
+
+function wcfh_index_months() {
+    return max( 1, (int) get_option( 'wcfh_index_months', 12 ) );
+}
+
+function wcfh_index_cutoff_ts() {
+    return strtotime( '-' . wcfh_index_months() . ' months', current_time( 'timestamp' ) );
+}
+
+add_action( 'admin_init', 'wcfh_index_install' );
+function wcfh_index_install() {
+    global $wpdb;
+    if ( get_option( 'wcfh_index_db_version' ) === '1' ) {
+        return;
+    }
+    require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+    $table = wcfh_index_table();
+    dbDelta( "CREATE TABLE {$table} (
+  order_id BIGINT UNSIGNED NOT NULL,
+  order_number VARCHAR(40) NOT NULL DEFAULT '',
+  wc_status VARCHAR(20) NOT NULL DEFAULT '',
+  fulfillment_status VARCHAR(20) NOT NULL DEFAULT '',
+  date_created DATETIME NULL,
+  date_modified DATETIME NULL,
+  customer_name VARCHAR(190) NOT NULL DEFAULT '',
+  postcode VARCHAR(12) NOT NULL DEFAULT '',
+  po_number VARCHAR(60) NOT NULL DEFAULT '',
+  xero_invoice VARCHAR(60) NOT NULL DEFAULT '',
+  apc_consignment VARCHAR(40) NOT NULL DEFAULT '',
+  apc_order_id VARCHAR(40) NOT NULL DEFAULT '',
+  apc_location VARCHAR(10) NOT NULL DEFAULT '',
+  parcel_count SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  booked_at DATETIME NULL,
+  search_text TEXT NOT NULL,
+  PRIMARY KEY  (order_id),
+  KEY wc_status_date (wc_status,date_created),
+  KEY date_created (date_created),
+  KEY fulfillment (fulfillment_status),
+  KEY booked_at (booked_at),
+  KEY po_number (po_number),
+  KEY xero_invoice (xero_invoice),
+  KEY apc_consignment (apc_consignment)
+) " . $wpdb->get_charset_collate() . ';' );
+    update_option( 'wcfh_index_db_version', '1', false );
+    wcfh_index_start_backfill();
+}
+
+function wcfh_index_row( $order ) {
+    $parts = array(
+        $order->get_order_number(),
+        $order->get_formatted_billing_full_name(),
+        $order->get_formatted_shipping_full_name(),
+        $order->get_billing_company(),
+        $order->get_shipping_company(),
+        $order->get_billing_email(),
+        $order->get_billing_phone(),
+        $order->get_billing_postcode(),
+        $order->get_shipping_postcode(),
+        $order->get_shipping_address_1(),
+        $order->get_billing_address_1(),
+        $order->get_meta( '_apc_consignment_number' ),
+        $order->get_meta( '_apc_order_id' ),
+        $order->get_meta( '_casafan_po_number' ),
+        wcfh_get_order_invoice_number( $order ),
+        $order->get_meta( '_order_number' ),
+    );
+    foreach ( $order->get_items() as $item ) {
+        $parts[] = $item->get_name();
+        $product = is_callable( array( $item, 'get_product' ) ) ? $item->get_product() : null;
+        if ( $product ) {
+            $parts[] = $product->get_sku();
+        }
+    }
+    $created  = $order->get_date_created();
+    $modified = $order->get_date_modified();
+    $booked   = (string) $order->get_meta( '_apc_booked_at' );
+
+    return array(
+        'order_id'           => $order->get_id(),
+        'order_number'       => mb_substr( (string) $order->get_order_number(), 0, 40 ),
+        'wc_status'          => mb_substr( (string) $order->get_status(), 0, 20 ),
+        'fulfillment_status' => mb_substr( (string) wcfh_get_order_fulfillment_status( $order ), 0, 20 ),
+        'date_created'       => $created ? $created->date( 'Y-m-d H:i:s' ) : null,
+        'date_modified'      => $modified ? $modified->date( 'Y-m-d H:i:s' ) : null,
+        'customer_name'      => mb_substr( (string) ( $order->get_formatted_shipping_full_name() ?: $order->get_formatted_billing_full_name() ), 0, 190 ),
+        'postcode'           => mb_substr( (string) ( $order->get_shipping_postcode() ?: $order->get_billing_postcode() ), 0, 12 ),
+        'po_number'          => mb_substr( (string) $order->get_meta( '_casafan_po_number' ), 0, 60 ),
+        'xero_invoice'       => mb_substr( (string) wcfh_get_order_invoice_number( $order ), 0, 60 ),
+        'apc_consignment'    => mb_substr( (string) $order->get_meta( '_apc_consignment_number' ), 0, 40 ),
+        'apc_order_id'       => mb_substr( (string) $order->get_meta( '_apc_order_id' ), 0, 40 ),
+        'apc_location'       => mb_substr( (string) $order->get_meta( '_apc_location' ), 0, 10 ),
+        'parcel_count'       => min( 65535, absint( $order->get_meta( '_apc_parcel_count' ) ) ),
+        'booked_at'          => ( $booked !== '' && strtotime( $booked ) ) ? gmdate( 'Y-m-d H:i:s', strtotime( $booked ) ) : null,
+        'search_text'        => strtolower( implode( ' ', array_filter( array_map( 'strval', $parts ) ) ) ),
+    );
+}
+
+function wcfh_index_save_order( $order_id, $order = null ) {
+    global $wpdb;
+    if ( get_option( 'wcfh_index_db_version' ) !== '1' ) {
+        return;
+    }
+    if ( ! is_object( $order ) || ! is_callable( array( $order, 'get_items' ) ) ) {
+        $order = wc_get_order( $order_id );
+    }
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || $order->get_type() !== 'shop_order' ) {
+        return;
+    }
+    $wpdb->replace( wcfh_index_table(), wcfh_index_row( $order ) );
+}
+add_action( 'woocommerce_new_order', 'wcfh_index_save_order', 20, 2 );
+add_action( 'woocommerce_update_order', 'wcfh_index_save_order', 20, 2 );
+
+add_action( 'woocommerce_delete_order', 'wcfh_index_delete_order' );
+add_action( 'woocommerce_trash_order', 'wcfh_index_delete_order' );
+function wcfh_index_delete_order( $order_id ) {
+    global $wpdb;
+    $wpdb->delete( wcfh_index_table(), array( 'order_id' => absint( $order_id ) ), array( '%d' ) );
+}
+
+function wcfh_index_start_backfill() {
+    update_option( 'wcfh_index_state', array( 'done' => false, 'offset' => 0, 'indexed' => 0 ), false );
+    if ( ! wp_next_scheduled( 'wcfh_index_backfill_batch' ) ) {
+        wp_schedule_single_event( time() + 5, 'wcfh_index_backfill_batch' );
+    }
+}
+
+add_action( 'wcfh_index_backfill_batch', 'wcfh_index_backfill_batch' );
+// Indexes one batch of orders from the last N months; returns true when the backfill is complete.
+function wcfh_index_backfill_batch() {
+    global $wpdb;
+    $state = get_option( 'wcfh_index_state' );
+    if ( ! is_array( $state ) || ! empty( $state['done'] ) ) {
+        return true;
+    }
+    $batch  = 50;
+    $orders = wc_get_orders( array(
+        'type'         => 'shop_order',
+        'status'       => array_keys( wc_get_order_statuses() ),
+        'limit'        => $batch,
+        'offset'       => (int) $state['offset'],
+        'orderby'      => 'date',
+        'order'        => 'DESC',
+        'date_created' => '>' . wcfh_index_cutoff_ts(),
+    ) );
+    foreach ( $orders as $order ) {
+        if ( is_object( $order ) && ! is_a( $order, 'WC_Order_Refund' ) ) {
+            $wpdb->replace( wcfh_index_table(), wcfh_index_row( $order ) );
+            $state['indexed']++;
+        }
+    }
+    $state['offset'] += $batch;
+    $state['done']    = count( $orders ) < $batch;
+    update_option( 'wcfh_index_state', $state, false );
+    if ( ! $state['done'] && ! wp_next_scheduled( 'wcfh_index_backfill_batch' ) ) {
+        wp_schedule_single_event( time() + 10, 'wcfh_index_backfill_batch' );
+    }
+    return $state['done'];
+}
+
+function wcfh_index_ready() {
+    $state = get_option( 'wcfh_index_state' );
+    return get_option( 'wcfh_index_db_version' ) === '1' && is_array( $state ) && ! empty( $state['done'] );
+}
+
+// Orders from the last N months matching every search word, newest first.
+function wcfh_index_search_orders( $search, $limit = 100 ) {
+    global $wpdb;
+    $terms = preg_split( '/\s+/', strtolower( ltrim( trim( $search ), '#' ) ), -1, PREG_SPLIT_NO_EMPTY );
+    if ( empty( $terms ) ) {
+        return array();
+    }
+    $table = wcfh_index_table();
+    $where = array( $wpdb->prepare( 'date_created >= %s', gmdate( 'Y-m-d H:i:s', wcfh_index_cutoff_ts() ) ) );
+    foreach ( $terms as $term ) {
+        $like    = '%' . $wpdb->esc_like( $term ) . '%';
+        $where[] = $wpdb->prepare( "(search_text LIKE %s OR REPLACE(search_text,' ','') LIKE %s)", $like, $like );
+    }
+    $ids    = $wpdb->get_col( 'SELECT order_id FROM ' . $table . ' WHERE ' . implode( ' AND ', $where ) . ' ORDER BY date_created DESC LIMIT ' . (int) $limit );
+    $orders = array();
+    foreach ( $ids as $id ) {
+        $order = wc_get_order( (int) $id );
+        if ( $order && ! is_a( $order, 'WC_Order_Refund' ) && $order->get_status() !== 'trash' ) {
+            $orders[] = $order;
+        }
+    }
+    return $orders;
+}
+
+add_action( 'admin_post_wcfh_index_rebuild', 'wcfh_handle_index_rebuild' );
+function wcfh_handle_index_rebuild() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_die( 'Unauthorized.' );
+    }
+    check_admin_referer( 'wcfh_index_rebuild' );
+    @set_time_limit( 120 );
+    if ( ! isset( $_POST['wcfh_index_continue'] ) ) {
+        wcfh_index_start_backfill();
+    }
+    $deadline = microtime( true ) + 25;
+    while ( microtime( true ) < $deadline && ! wcfh_index_backfill_batch() ) {
+    }
+    wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-diagnostics' ) );
+    exit;
+}
+
+function wcfh_index_render_status() {
+    global $wpdb;
+    $state = get_option( 'wcfh_index_state' );
+    $count = get_option( 'wcfh_index_db_version' ) === '1' ? (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . wcfh_index_table() ) : 0;
+    $ready = wcfh_index_ready();
+    echo '<h2>Hub index table</h2>';
+    echo '<p>Search and the dashboard use this table (orders from the last ' . esc_html( wcfh_index_months() ) . ' months) instead of scanning order meta. Status: <strong>' . ( $ready ? 'ready' : 'building (search uses the slower lookups until it finishes)' ) . '</strong>. Orders indexed: ' . esc_html( $count ) . '.</p>';
+    echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="wcfh_index_rebuild">';
+    wp_nonce_field( 'wcfh_index_rebuild' );
+    if ( ! $ready && is_array( $state ) ) {
+        echo '<button type="submit" name="wcfh_index_continue" value="1" class="button button-primary">Continue building now</button> ';
+    }
+    echo '<button type="submit" class="button">Rebuild from scratch</button></form>';
 }
 
 // Times one diagnostic step: seconds, DB queries, rows returned and memory used.
@@ -272,7 +498,8 @@ function wcfh_render_diagnostics_page() {
     $term = isset( $_POST['wcfh_diag_term'] ) ? sanitize_text_field( wp_unslash( $_POST['wcfh_diag_term'] ) ) : '';
     echo '<div class="wrap"><h1>Hub Diagnostics</h1>';
     echo '<p>Times the lookups the Hub dashboard and its search perform, checks the server set-up, and recommends fixes. Nothing is changed. It reads about 100 orders, so allow up to a minute on a slow site.</p>';
-    echo '<form method="post">';
+    wcfh_index_render_status();
+    echo '<hr><form method="post">';
     wp_nonce_field( 'wcfh_diag_run' );
     echo '<p><label>Search term to test (an order number, name, PO or consignment; blank uses your newest order): <input type="text" name="wcfh_diag_term" value="' . esc_attr( $term ) . '" class="regular-text"></label> ';
     echo '<button type="submit" name="wcfh_diag_run" value="1" class="button button-primary">Run diagnostics</button></p></form>';
@@ -318,38 +545,6 @@ function wcfh_render_diagnostics_page() {
         }
         echo '</ol>';
 
-        $table = $wpdb->prefix . 'wcfh_orders';
-        echo '<h2>Proposed fast Hub table</h2>';
-        echo '<p>One row per order holding everything the Hub shows and searches, kept up to date whenever an order is saved (plus a one-off backfill). The dashboard, search and pinned list would then be single indexed queries instead of loading hundreds of orders.</p>';
-        echo '<pre style="background:#fff;border:1px solid #ccd0d4;padding:12px;max-width:900px;overflow:auto">' . esc_html(
-"CREATE TABLE {$table} (
-  order_id BIGINT UNSIGNED NOT NULL,
-  order_number VARCHAR(40) NOT NULL DEFAULT '',
-  wc_status VARCHAR(20) NOT NULL DEFAULT '',
-  fulfillment_status VARCHAR(20) NOT NULL DEFAULT '',
-  date_created DATETIME NULL,
-  date_modified DATETIME NULL,
-  customer_name VARCHAR(190) NOT NULL DEFAULT '',
-  postcode VARCHAR(12) NOT NULL DEFAULT '',
-  po_number VARCHAR(60) NOT NULL DEFAULT '',
-  xero_invoice VARCHAR(60) NOT NULL DEFAULT '',
-  apc_consignment VARCHAR(40) NOT NULL DEFAULT '',
-  apc_order_id VARCHAR(40) NOT NULL DEFAULT '',
-  apc_location VARCHAR(10) NOT NULL DEFAULT '',
-  parcel_count SMALLINT UNSIGNED NOT NULL DEFAULT 0,
-  booked_at DATETIME NULL,
-  search_text TEXT NOT NULL,
-  PRIMARY KEY (order_id),
-  KEY wc_status_date (wc_status, date_created),
-  KEY fulfillment (fulfillment_status),
-  KEY booked_at (booked_at),
-  KEY po_number (po_number),
-  KEY xero_invoice (xero_invoice),
-  KEY apc_consignment (apc_consignment),
-  FULLTEXT KEY search_text (search_text)
-) {$wpdb->get_charset_collate()};"
-        ) . '</pre>';
-        echo '<p>Next step if you approve: build this table, fill it in the background, switch the dashboard and search to it, and fall back to the current lookups if a row is missing.</p>';
     }
     echo '</div>';
 }
@@ -358,7 +553,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.41.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.42.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3374,18 +3569,25 @@ function wcfh_render_dashboard_page() {
         $order_query['s'] = $server_search;
     }
 
-    $recent_orders = wc_get_orders( $order_query );
-    if ( $server_search !== '' ) {
-        $known_ids = array_map( function( $o ) { return $o->get_id(); }, $recent_orders );
-        foreach ( wcfh_find_orders_by_reference_meta( $server_search ) as $meta_order ) {
-            if ( ! in_array( $meta_order->get_id(), $known_ids, true ) ) {
-                $recent_orders[] = $meta_order;
+    $use_index = $server_search !== '' && wcfh_index_ready();
+    if ( $use_index ) {
+        $recent_orders = wcfh_index_search_orders( $server_search );
+    } else {
+        $recent_orders = wc_get_orders( $order_query );
+        if ( $server_search !== '' ) {
+            $known_ids = array_map( function( $o ) { return $o->get_id(); }, $recent_orders );
+            foreach ( wcfh_find_orders_by_reference_meta( $server_search ) as $meta_order ) {
+                if ( ! in_array( $meta_order->get_id(), $known_ids, true ) ) {
+                    $recent_orders[] = $meta_order;
+                }
             }
         }
     }
     $today_labeled_orders = wcfh_get_todays_labeled_orders( $server_search );
     if ( $server_search !== '' ) {
-        $recent_orders        = wcfh_filter_orders_by_search( $recent_orders, $server_search );
+        if ( ! $use_index ) {
+            $recent_orders = wcfh_filter_orders_by_search( $recent_orders, $server_search );
+        }
         $today_labeled_orders = wcfh_filter_orders_by_search( $today_labeled_orders, $server_search );
     }
     $today_labels_count   = count( $today_labeled_orders );
