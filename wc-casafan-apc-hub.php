@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.42.0
+ * Version: 2.42.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -235,6 +235,28 @@ function wcfh_index_search_orders( $search, $limit = 100 ) {
         }
     }
     return $orders;
+}
+
+// Newest orders in the given statuses, straight from the index table.
+function wcfh_index_recent_orders( $statuses, $limit = 25 ) {
+    global $wpdb;
+    $statuses = array_map( function( $s ) { return preg_replace( '/^wc-/', '', $s ); }, $statuses );
+    $in       = implode( ',', array_fill( 0, count( $statuses ), '%s' ) );
+    $ids      = $wpdb->get_col( $wpdb->prepare( 'SELECT order_id FROM ' . wcfh_index_table() . ' WHERE wc_status IN (' . $in . ') ORDER BY date_created DESC LIMIT %d', array_merge( $statuses, array( (int) $limit ) ) ) );
+    return array_values( array_filter( array_map( 'wc_get_order', array_map( 'intval', $ids ) ) ) );
+}
+
+// Candidate orders labelled today (booked today, or no booking time and a waybill dated today), from the index table.
+function wcfh_index_todays_labeled_candidates() {
+    global $wpdb;
+    $day = current_time( 'Y-m-d' );
+    $ids = $wpdb->get_col( $wpdb->prepare(
+        'SELECT order_id FROM ' . wcfh_index_table() . " WHERE (booked_at >= %s AND booked_at < %s) OR (booked_at IS NULL AND apc_consignment LIKE %s) ORDER BY date_modified DESC LIMIT 100",
+        $day . ' 00:00:00',
+        gmdate( 'Y-m-d', strtotime( $day . ' +1 day' ) ) . ' 00:00:00',
+        $wpdb->esc_like( current_time( 'Ymd' ) ) . '%'
+    ) );
+    return array_values( array_filter( array_map( 'wc_get_order', array_map( 'intval', $ids ) ) ) );
 }
 
 add_action( 'admin_post_wcfh_index_rebuild', 'wcfh_handle_index_rebuild' );
@@ -553,7 +575,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.42.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.42.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -977,25 +999,29 @@ function wcfh_get_todays_labeled_orders( $server_search = '' ) {
 function wcfh_query_todays_labeled_orders() {
     $today         = current_time( 'Y-m-d' );
     $today_compact = current_time( 'Ymd' );
-    $base_query       = array(
-        'type'     => 'shop_order',
-        'status'   => array_keys( wc_get_order_statuses() ),
-        'limit'    => 100,
-        'orderby'  => 'modified',
-        'order'    => 'DESC',
-    );
-    // Two simple single-condition queries: combining them in one OR/AND meta_query joined the meta table several times (~3s).
-    $orders_booked_today = wc_get_orders( array_merge( $base_query, array(
-        'meta_key'     => '_apc_booked_at',
-        'meta_value'   => $today,
-        'meta_compare' => 'LIKE',
-    ) ) );
-    $orders_waybill_today = wc_get_orders( array_merge( $base_query, array(
-        'meta_key'     => '_apc_consignment_number',
-        'meta_value'   => $today_compact,
-        'meta_compare' => 'LIKE',
-    ) ) );
-    $orders = array_merge( $orders_booked_today, $orders_waybill_today );
+    if ( wcfh_index_ready() ) {
+        $orders = wcfh_index_todays_labeled_candidates();
+    } else {
+        $base_query       = array(
+            'type'     => 'shop_order',
+            'status'   => array_keys( wc_get_order_statuses() ),
+            'limit'    => 100,
+            'orderby'  => 'modified',
+            'order'    => 'DESC',
+        );
+        // Two simple single-condition queries: combining them in one OR/AND meta_query joined the meta table several times (~3s).
+        $orders_booked_today = wc_get_orders( array_merge( $base_query, array(
+            'meta_key'     => '_apc_booked_at',
+            'meta_value'   => $today,
+            'meta_compare' => 'LIKE',
+        ) ) );
+        $orders_waybill_today = wc_get_orders( array_merge( $base_query, array(
+            'meta_key'     => '_apc_consignment_number',
+            'meta_value'   => $today_compact,
+            'meta_compare' => 'LIKE',
+        ) ) );
+        $orders = array_merge( $orders_booked_today, $orders_waybill_today );
+    }
 
     $labeled_orders = array();
     $seen_order_ids = array();
@@ -3572,6 +3598,8 @@ function wcfh_render_dashboard_page() {
     $use_index = $server_search !== '' && wcfh_index_ready();
     if ( $use_index ) {
         $recent_orders = wcfh_index_search_orders( $server_search );
+    } elseif ( $server_search === '' && wcfh_index_ready() ) {
+        $recent_orders = wcfh_index_recent_orders( $order_query['status'], 25 );
     } else {
         $recent_orders = wc_get_orders( $order_query );
         if ( $server_search !== '' ) {
