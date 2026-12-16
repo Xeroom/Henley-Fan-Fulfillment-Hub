@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.39.8
+ * Version: 2.39.9
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.8';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.39.9';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3514,9 +3514,12 @@ function wcfh_render_dashboard_page() {
                 .wcfh-note-modal.open { display:flex; }
                 .wcfh-note-modal .wcfh-note-box { background:#fff; border-radius:6px; padding:16px 18px; width:min(480px,92vw); box-shadow:0 8px 30px rgba(0,0,0,.3); }
                 .wcfh-note-modal textarea { width:100%; }
-                .wcfh-today-labelled > th, .wcfh-today-labelled > td { background:#e3f4e8 !important; }
-                .wcfh-today-labelled.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-today-alt > td { background:#c8e8d2 !important; }
-                .wcfh-today-labelled > th.check-column { box-shadow:inset 4px 0 0 #1e8e3e; }
+                .wcfh-today-labelled > th, .wcfh-today-labelled > td { background:#e3effa !important; }
+                .wcfh-today-labelled.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-today-alt > td { background:#c9e0f5 !important; }
+                .wcfh-today-labelled > th.check-column { box-shadow:inset 4px 0 0 #1a73c8; }
+                .wcfh-today-labelled.wcfh-has-label > th, .wcfh-today-labelled.wcfh-has-label > td { background:#e3f4e8 !important; }
+                .wcfh-today-labelled.wcfh-has-label.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-has-label.wcfh-today-alt > td { background:#c8e8d2 !important; }
+                .wcfh-today-labelled.wcfh-has-label > th.check-column { box-shadow:inset 4px 0 0 #1e8e3e; }
                 .wcfh-dn-line.wcfh-dn-off { opacity:.5; text-decoration:line-through; }
                 .wcfh-despatch-strip { background:#fffbe6; border:1px solid #e0a800; border-radius:4px; padding:10px 14px; margin:0 0 12px; display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
             </style>
@@ -3789,6 +3792,9 @@ function wcfh_render_dashboard_page() {
                                 $label_date_ts      = $label_date_raw !== '' ? strtotime( $label_date_raw ) : 0;
                         ?>
                             <tr class="wcfh-order-row<?php
+                                if ( $apc_consignment || $apc_order_id ) {
+                                    echo ' wcfh-has-label';
+                                }
                                 if ( in_array( (int) $order_id, $pinned_ids, true ) ) {
                                     echo ' wcfh-today-labelled' . ( ( $pinned_row_no++ % 2 ) ? ' wcfh-today-alt' : '' );
                                 }
