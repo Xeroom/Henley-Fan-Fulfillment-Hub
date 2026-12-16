@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.40.5
+ * Version: 2.40.6
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -358,7 +358,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.5';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.40.6';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4027,6 +4027,11 @@ function wcfh_render_dashboard_page() {
                             const cb = r.querySelector('input[name="order_ids[]"]');
                             if (cb) { cb.checked = false; }
                         });
+                        // Unpinned rows drop out of the pinned block, to just below the last pinned row.
+                        const lastPinned = Array.from(document.querySelectorAll('tr.wcfh-today-labelled')).pop();
+                        let anchor = lastPinned ? lastPinned.nextElementSibling : rows[0].parentNode.firstElementChild;
+                        while (anchor && rows.indexOf(anchor) !== -1) { anchor = anchor.nextElementSibling; }
+                        rows.forEach(function(r) { r.parentNode.insertBefore(r, anchor); });
                         const pinned = document.querySelectorAll('tr.wcfh-today-labelled');
                         pinned.forEach(function(r, i) { r.classList.toggle('wcfh-today-alt', i % 2 === 1); });
                         const counter = removeTicked ? removeTicked.parentNode.querySelector('strong') : null;
