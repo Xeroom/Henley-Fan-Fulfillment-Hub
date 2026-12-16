@@ -2,8 +2,8 @@
 """Reads CasaFan tracking emails, looks the DHL delivery date up and emails it back.
 
 Config (environment variables):
-  IMAP_HOST, IMAP_USER, IMAP_PASSWORD   mailbox that receives the CasaFan emails
-  SMTP_HOST, SMTP_USER, SMTP_PASSWORD   outgoing mail (SMTP_PORT default 587, STARTTLS)
+  GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN
+                                        Gmail OAuth (get the token with get_gmail_token.py)
   NOTIFY_TO                             who gets the delivery date
   DHL_API_KEY                           key from developer.dhl.com
   DHL_API                               "parcel_de" (default) or "unified" (Shipment Tracking - Unified)
@@ -13,12 +13,11 @@ Config (environment variables):
 Usage: dhl_tracker.py [--tracking-number N]   (the flag skips IMAP and just looks one up)
 """
 import argparse
+import base64
 import email
-import imaplib
 import json
 import os
 import re
-import smtplib
 import sys
 import xml.etree.ElementTree as ET
 import urllib.error
@@ -28,6 +27,8 @@ from email.header import decode_header, make_header
 from email.message import EmailMessage
 
 TRACKING_RE = re.compile(r"\b(\d{20}|\d{12,14}|[A-Z]{2}\d{9}[A-Z]{2})\b")
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+GMAIL_URL = "https://gmail.googleapis.com/gmail/v1/users/me"
 PARCEL_DE_URL = "https://api-eu.dhl.com/parcel/de/tracking/v0/shipments"
 DHL_URL = "https://api-eu.dhl.com/track/shipments?trackingNumber={}"
 
@@ -116,16 +117,38 @@ def format_report(tracking_number, info):
     return "\n".join(lines)
 
 
+def _http_json(url, data=None, headers=None):
+    req = urllib.request.Request(url, data=data, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        body = resp.read()
+    return json.loads(body) if body else {}
+
+
+def gmail(path, payload=None):
+    """Calls the Gmail API, refreshing the OAuth access token on first use."""
+    if "token" not in gmail.__dict__:
+        form = urllib.parse.urlencode({
+            "client_id": env("GOOGLE_CLIENT_ID"),
+            "client_secret": env("GOOGLE_CLIENT_SECRET"),
+            "refresh_token": env("GOOGLE_REFRESH_TOKEN"),
+            "grant_type": "refresh_token",
+        }).encode()
+        gmail.token = _http_json(TOKEN_URL, data=form)["access_token"]
+    headers = {"Authorization": f"Bearer {gmail.token}"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    return _http_json(GMAIL_URL + path, data=data, headers=headers)
+
+
 def send_mail(subject, body):
     msg = EmailMessage()
-    msg["From"] = env("SMTP_USER")
     msg["To"] = env("NOTIFY_TO")
     msg["Subject"] = subject
     msg.set_content(body)
-    with smtplib.SMTP(env("SMTP_HOST"), int(env("SMTP_PORT", "587", False))) as smtp:
-        smtp.starttls()
-        smtp.login(env("SMTP_USER"), env("SMTP_PASSWORD"))
-        smtp.send_message(msg)
+    raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+    gmail("/messages/send", {"raw": raw})
 
 
 def message_text(msg):
@@ -145,13 +168,10 @@ def extract_tracking_number(text):
 
 def process_mailbox():
     subject_filter = env("SUBJECT_FILTER", "tracking number", False)
-    imap = imaplib.IMAP4_SSL(env("IMAP_HOST"))
-    imap.login(env("IMAP_USER"), env("IMAP_PASSWORD"))
-    imap.select("INBOX")
-    _, ids = imap.search(None, "UNSEEN", "SUBJECT", f'"{subject_filter}"')
-    for num in ids[0].split():
-        _, raw = imap.fetch(num, "(BODY.PEEK[])")
-        msg = email.message_from_bytes(raw[0][1])
+    query = urllib.parse.quote(f'is:unread in:inbox subject:"{subject_filter}"')
+    for item in gmail(f"/messages?q={query}").get("messages", []):
+        raw = gmail(f"/messages/{item['id']}?format=raw")["raw"]
+        msg = email.message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
         subject = str(make_header(decode_header(msg.get("Subject", ""))))
         tracking_number = extract_tracking_number(message_text(msg))
         if not tracking_number:
@@ -159,9 +179,8 @@ def process_mailbox():
             continue
         report = format_report(tracking_number, lookup_dhl(tracking_number))
         send_mail(f"DHL delivery date for {tracking_number}", f"From email: {subject}\n\n{report}")
-        imap.store(num, "+FLAGS", "\\Seen")
+        gmail(f"/messages/{item['id']}/modify", {"removeLabelIds": ["UNREAD"]})
         print(f"Sent delivery report for {tracking_number}")
-    imap.logout()
 
 
 def main():
@@ -171,7 +190,7 @@ def main():
     if args.tracking_number:
         report = format_report(args.tracking_number, lookup_dhl(args.tracking_number))
         print(report)
-        if os.environ.get("NOTIFY_TO") and os.environ.get("SMTP_HOST"):
+        if os.environ.get("NOTIFY_TO") and os.environ.get("GOOGLE_REFRESH_TOKEN"):
             send_mail(f"DHL delivery date for {args.tracking_number}", report)
         return
     process_mailbox()
