@@ -1,0 +1,33 @@
+name: DHL tracker
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      tracking_number:
+        description: "Look up this DHL number instead of reading the mailbox"
+        required: false
+
+jobs:
+  track:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tracker
+        env:
+          IMAP_HOST: ${{ secrets.IMAP_HOST }}
+          IMAP_USER: ${{ secrets.IMAP_USER }}
+          IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
+          DHL_API_KEY: ${{ secrets.DHL_API_KEY }}
+          TRACKING_NUMBER: ${{ github.event.inputs.tracking_number }}
+        run: |
+          if [ -n "$TRACKING_NUMBER" ]; then
+            python3 dhl-tracker/dhl_tracker.py --tracking-number "$TRACKING_NUMBER"
+          else
+            python3 dhl-tracker/dhl_tracker.py
+          fi
