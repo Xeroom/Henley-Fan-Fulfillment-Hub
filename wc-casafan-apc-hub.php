@@ -50,10 +50,14 @@ function wcfh_index_table() {
 }
 
 function wcfh_index_months() {
-    return max( 1, (int) get_option( 'wcfh_index_months', 12 ) );
+    return max( 0, (int) get_option( 'wcfh_index_months', 12 ) );
 }
 
+// Months of orders held in the index; 0 means every order.
 function wcfh_index_cutoff_ts() {
+    if ( wcfh_index_months() === 0 ) {
+        return 0;
+    }
     return strtotime( '-' . wcfh_index_months() . ' months', current_time( 'timestamp' ) );
 }
 
@@ -221,7 +225,10 @@ function wcfh_index_search_orders( $search, $limit = 100 ) {
         return array();
     }
     $table = wcfh_index_table();
-    $where = array( $wpdb->prepare( 'date_created >= %s', gmdate( 'Y-m-d H:i:s', wcfh_index_cutoff_ts() ) ) );
+    $where = array( '1=1' );
+    if ( wcfh_index_cutoff_ts() > 0 ) {
+        $where[] = $wpdb->prepare( 'date_created >= %s', gmdate( 'Y-m-d H:i:s', wcfh_index_cutoff_ts() ) );
+    }
     foreach ( $terms as $term ) {
         $like    = '%' . $wpdb->esc_like( $term ) . '%';
         $where[] = $wpdb->prepare( "(search_text LIKE %s OR REPLACE(search_text,' ','') LIKE %s)", $like, $like );
@@ -259,6 +266,17 @@ function wcfh_index_todays_labeled_candidates() {
     return array_values( array_filter( array_map( 'wc_get_order', array_map( 'intval', $ids ) ) ) );
 }
 
+add_action( 'admin_post_wcfh_index_set_months', function () {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_die( 'Unauthorized.' );
+    }
+    check_admin_referer( 'wcfh_index_set_months' );
+    update_option( 'wcfh_index_months', max( 0, min( 240, absint( $_POST['wcfh_index_months'] ?? 12 ) ) ) );
+    wcfh_index_start_backfill();
+    wp_safe_redirect( admin_url( 'admin.php?page=wc-casafan-apc-diagnostics' ) );
+    exit;
+} );
+
 add_action( 'admin_post_wcfh_index_rebuild', 'wcfh_handle_index_rebuild' );
 function wcfh_handle_index_rebuild() {
     if ( ! current_user_can( 'manage_woocommerce' ) ) {
@@ -282,13 +300,16 @@ function wcfh_index_render_status() {
     $count = get_option( 'wcfh_index_db_version' ) === '1' ? (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . wcfh_index_table() ) : 0;
     $ready = wcfh_index_ready();
     echo '<h2>Hub index table</h2>';
-    echo '<p>Search and the dashboard use this table (orders from the last ' . esc_html( wcfh_index_months() ) . ' months) instead of scanning order meta. Status: <strong>' . ( $ready ? 'ready' : 'building (search uses the slower lookups until it finishes)' ) . '</strong>. Orders indexed: ' . esc_html( $count ) . '.</p>';
+    echo '<p>Search and the dashboard use this table (' . ( wcfh_index_months() ? 'orders from the last ' . esc_html( wcfh_index_months() ) . ' months' : 'all orders' ) . ') instead of scanning order meta. Status: <strong>' . ( $ready ? 'ready' : 'building (search uses the slower lookups until it finishes)' ) . '</strong>. Orders indexed: ' . esc_html( $count ) . '.</p>';
     echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="wcfh_index_rebuild">';
     wp_nonce_field( 'wcfh_index_rebuild' );
     if ( ! $ready && is_array( $state ) ) {
         echo '<button type="submit" name="wcfh_index_continue" value="1" class="button button-primary">Continue building now</button> ';
     }
     echo '<button type="submit" class="button">Rebuild from scratch</button></form>';
+    echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin-top:8px;"><input type="hidden" name="action" value="wcfh_index_set_months">';
+    wp_nonce_field( 'wcfh_index_set_months' );
+    echo '<label>Months of orders to keep in the index (0 = all orders): <input type="number" name="wcfh_index_months" min="0" max="240" value="' . esc_attr( wcfh_index_months() ) . '" class="small-text"></label> <button type="submit" class="button">Save and rebuild</button></form>';
 }
 
 // ---- Selective plugin loading: a must-use loader skips unrelated plugins on Hub admin pages and Hub AJAX/post requests. ----
@@ -3691,8 +3712,7 @@ function wcfh_render_dashboard_page() {
         $order_query['s'] = $server_search;
     }
 
-    $search_older = ! empty( $_GET['older'] );
-    $use_index = $server_search !== '' && ! $search_older && wcfh_index_ready();
+    $use_index = $server_search !== '' && wcfh_index_ready();
     if ( $use_index ) {
         $recent_orders = wcfh_index_search_orders( $server_search );
     } elseif ( $server_search === '' && wcfh_index_ready() ) {
@@ -3841,7 +3861,7 @@ function wcfh_render_dashboard_page() {
 
         <div id="wcfh-ajax-notices" aria-live="polite"></div>
         <?php if ( $server_search !== '' ) : ?>
-            <div class="notice notice-info inline"><p>Search for <strong><?php echo esc_html( $server_search ); ?></strong> found <strong><?php echo count( $search_match_ids ); ?></strong> matching order(s) across all statuses<?php echo count( $orders ) > count( $search_match_ids ) ? ' (plus ' . ( count( $orders ) - count( $search_match_ids ) ) . ' pinned order(s) shown at the top)' : ''; ?>. <?php if ( $search_older ) : ?>(all dates)<?php elseif ( wcfh_index_ready() ) : ?>Searched the last <?php echo esc_html( wcfh_index_months() ); ?> months. <a href="<?php echo esc_url( add_query_arg( array( 'older' => 1 ), add_query_arg( 's_order', rawurlencode( $server_search ), $base_page_url ) ) ); ?>">Search all dates</a><?php endif; ?> <a href="<?php echo esc_url( $base_page_url ); ?>">Clear search</a></p></div>
+            <div class="notice notice-info inline"><p>Search for <strong><?php echo esc_html( $server_search ); ?></strong> found <strong><?php echo count( $search_match_ids ); ?></strong> matching order(s) across all statuses<?php echo count( $orders ) > count( $search_match_ids ) ? ' (plus ' . ( count( $orders ) - count( $search_match_ids ) ) . ' pinned order(s) shown at the top)' : ''; ?>. <?php if ( wcfh_index_ready() && wcfh_index_months() ) : ?>Searched the last <?php echo esc_html( wcfh_index_months() ); ?> months of the Hub index table.<?php endif; ?> <a href="<?php echo esc_url( $base_page_url ); ?>">Clear search</a></p></div>
         <?php endif; ?>
 
         <!-- View Tabs -->
