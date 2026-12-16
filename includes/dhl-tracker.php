@@ -1,0 +1,451 @@
+<?php
+/**
+ * DHL delivery-date tracker for the Fulfillment Hub.
+ *
+ * Reads CasaFan "tracking number" emails from Gmail (OAuth, read-only), looks the DHL number up
+ * and emails the delivery date. Tracking numbers can also be entered by hand.
+ */
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
+const WCFH_DHL_PAGE = 'wcfh-dhl-tracker';
+
+add_action( 'admin_menu', function () {
+    add_submenu_page( 'woocommerce', 'DHL Tracker', 'DHL Tracker', 'manage_woocommerce', WCFH_DHL_PAGE, 'wcfh_dhl_render_page' );
+} );
+
+function wcfh_dhl_settings() {
+    return wp_parse_args( (array) get_option( 'wcfh_dhl_settings', array() ), array(
+        'api'            => 'parcel_de',
+        'api_key'        => '',
+        'appname'        => '',
+        'app_password'   => '',
+        'zip'            => '',
+        'client_id'      => '',
+        'client_secret'  => '',
+        'notify_to'      => get_option( 'admin_email' ),
+        'subject_filter' => 'tracking number',
+    ) );
+}
+
+function wcfh_dhl_redirect_uri() {
+    return admin_url( 'admin-post.php?action=wcfh_dhl_oauth' );
+}
+
+function wcfh_dhl_back( $notice ) {
+    wp_safe_redirect( add_query_arg( array( 'page' => WCFH_DHL_PAGE, 'wcfh_dhl_notice' => rawurlencode( $notice ) ), admin_url( 'admin.php' ) ) );
+    exit;
+}
+
+function wcfh_dhl_guard( $action ) {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_die( 'Not allowed.' );
+    }
+    check_admin_referer( $action );
+}
+
+// ---- DHL lookups ----
+
+function wcfh_dhl_lookup( $number ) {
+    $s = wcfh_dhl_settings();
+    return 'unified' === $s['api'] ? wcfh_dhl_lookup_unified( $number, $s ) : wcfh_dhl_lookup_parcel_de( $number, $s );
+}
+
+function wcfh_dhl_error( $message ) {
+    return array( 'found' => false, 'error' => $message );
+}
+
+function wcfh_dhl_lookup_unified( $number, $s ) {
+    $res = wp_remote_get( 'https://api-eu.dhl.com/track/shipments?trackingNumber=' . rawurlencode( $number ), array(
+        'timeout' => 30,
+        'headers' => array( 'DHL-API-Key' => $s['api_key'], 'Accept' => 'application/json' ),
+    ) );
+    if ( is_wp_error( $res ) ) {
+        return wcfh_dhl_error( $res->get_error_message() );
+    }
+    $code = wp_remote_retrieve_response_code( $res );
+    if ( 404 === $code ) {
+        return array( 'found' => false );
+    }
+    if ( 200 !== $code ) {
+        return wcfh_dhl_error( 'DHL returned HTTP ' . $code );
+    }
+    $data     = json_decode( wp_remote_retrieve_body( $res ), true );
+    $shipment = $data['shipments'][0] ?? array();
+    $status   = $shipment['status'] ?? array();
+    $window   = $shipment['estimatedDeliveryTimeFrame'] ?? array();
+    return array(
+        'found'       => true,
+        'status'      => $status['description'] ?? ( $status['status'] ?? 'Unknown' ),
+        'status_time' => $status['timestamp'] ?? '',
+        'estimated'   => $shipment['estimatedTimeOfDelivery'] ?? ( $window['estimatedThrough'] ?? ( $window['estimatedFrom'] ?? '' ) ),
+        'delivered'   => 'delivered' === strtolower( (string) ( $status['statusCode'] ?? '' ) ),
+    );
+}
+
+function wcfh_dhl_lookup_parcel_de( $number, $s ) {
+    $xml = sprintf(
+        '<?xml version="1.0" encoding="UTF-8"?><data appname="%s" password="%s" request="d-get-piece-detail" language-code="en" piece-code="%s" zip-code="%s"/>',
+        esc_attr( $s['appname'] ),
+        esc_attr( $s['app_password'] ),
+        esc_attr( $number ),
+        esc_attr( $s['zip'] )
+    );
+    $res = wp_remote_get( add_query_arg( 'xml', rawurlencode( $xml ), 'https://api-eu.dhl.com/parcel/de/tracking/v0/shipments' ), array(
+        'timeout' => 30,
+        'headers' => array( 'DHL-API-Key' => $s['api_key'] ),
+    ) );
+    if ( is_wp_error( $res ) ) {
+        return wcfh_dhl_error( $res->get_error_message() );
+    }
+    $code = wp_remote_retrieve_response_code( $res );
+    if ( 200 !== $code ) {
+        return wcfh_dhl_error( 'DHL returned HTTP ' . $code );
+    }
+    $root = simplexml_load_string( wp_remote_retrieve_body( $res ) );
+    if ( ! $root ) {
+        return wcfh_dhl_error( 'Unreadable DHL response' );
+    }
+    $shipment = $root->xpath( "//data[@name='piece-shipment']" );
+    if ( empty( $shipment ) ) {
+        return array( 'found' => false );
+    }
+    $attrs = array();
+    foreach ( $shipment[0]->attributes() as $k => $v ) {
+        $attrs[ (string) $k ] = (string) $v;
+    }
+    $events    = $shipment[0]->xpath( ".//data[@name='piece-event']" );
+    $last      = $events ? end( $events ) : null;
+    $estimated = '';
+    foreach ( $attrs as $k => $v ) {
+        if ( '' !== $v && false !== strpos( $k, 'estimated' ) ) {
+            $estimated = $v;
+            break;
+        }
+    }
+    return array(
+        'found'       => true,
+        'status'      => $attrs['short-status'] ?? ( $attrs['status'] ?? ( $last ? (string) $last['event-status'] : 'Unknown' ) ),
+        'status_time' => $attrs['status-timestamp'] ?? ( $last ? (string) $last['event-timestamp'] : '' ),
+        'estimated'   => $estimated ?: ( $attrs['delivery-date'] ?? '' ),
+        'delivered'   => '1' === ( $attrs['delivery-event-flag'] ?? '' ),
+    );
+}
+
+function wcfh_dhl_report( $number, $info ) {
+    $lines = array( 'DHL tracking number: ' . $number );
+    if ( ! empty( $info['error'] ) ) {
+        $lines[] = 'Lookup failed: ' . $info['error'];
+    } elseif ( empty( $info['found'] ) ) {
+        $lines[] = 'DHL has no data for this number yet (it is often live a few hours after dispatch).';
+    } else {
+        if ( $info['delivered'] ) {
+            $lines[] = 'Delivered: ' . ( $info['status_time'] ?: 'date not given' );
+        } else {
+            $lines[] = 'Estimated delivery: ' . ( $info['estimated'] ?: 'not available yet' );
+        }
+        $lines[] = 'Status: ' . $info['status'] . ' (' . ( $info['status_time'] ?: 'n/a' ) . ')';
+    }
+    $lines[] = 'Track online: https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?piececode=' . rawurlencode( $number );
+    return implode( "\n", $lines );
+}
+
+// Looks a number up, stores the result and emails it when it is new or has changed.
+function wcfh_dhl_track( $number, $source = 'manual' ) {
+    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $row     = $tracked[ $number ] ?? array( 'added' => time(), 'source' => $source, 'reported' => '' );
+    $info    = wcfh_dhl_lookup( $number );
+    $hash    = md5( wp_json_encode( array( $info['found'] ?? false, $info['status'] ?? '', $info['estimated'] ?? '', $info['delivered'] ?? false ) ) );
+
+    $row['checked']   = time();
+    $row['status']    = ! empty( $info['error'] ) ? 'Error: ' . $info['error'] : ( empty( $info['found'] ) ? 'No data yet' : $info['status'] );
+    $row['estimated'] = $info['estimated'] ?? '';
+    $row['delivered'] = ! empty( $info['delivered'] );
+
+    if ( $row['reported'] !== $hash && empty( $info['error'] ) ) {
+        $s = wcfh_dhl_settings();
+        if ( wp_mail( $s['notify_to'], 'DHL delivery date for ' . $number, wcfh_dhl_report( $number, $info ) ) ) {
+            $row['reported'] = $hash;
+        }
+    }
+    $tracked[ $number ] = $row;
+    update_option( 'wcfh_dhl_tracked', $tracked, false );
+    return $info;
+}
+
+// ---- Gmail (read-only OAuth) ----
+
+function wcfh_dhl_gmail_token() {
+    $cached = get_transient( 'wcfh_dhl_access_token' );
+    if ( $cached ) {
+        return $cached;
+    }
+    $s       = wcfh_dhl_settings();
+    $refresh = get_option( 'wcfh_dhl_refresh_token' );
+    if ( ! $refresh || ! $s['client_id'] || ! $s['client_secret'] ) {
+        return new WP_Error( 'wcfh_dhl', 'Gmail is not connected.' );
+    }
+    $res = wp_remote_post( 'https://oauth2.googleapis.com/token', array( 'timeout' => 30, 'body' => array(
+        'client_id'     => $s['client_id'],
+        'client_secret' => $s['client_secret'],
+        'refresh_token' => $refresh,
+        'grant_type'    => 'refresh_token',
+    ) ) );
+    if ( is_wp_error( $res ) ) {
+        return $res;
+    }
+    $body = json_decode( wp_remote_retrieve_body( $res ), true );
+    if ( empty( $body['access_token'] ) ) {
+        return new WP_Error( 'wcfh_dhl', 'Gmail token refresh failed: ' . ( $body['error_description'] ?? 'unknown error' ) );
+    }
+    set_transient( 'wcfh_dhl_access_token', $body['access_token'], max( 60, (int) ( $body['expires_in'] ?? 3600 ) - 120 ) );
+    return $body['access_token'];
+}
+
+function wcfh_dhl_gmail_get( $path ) {
+    $token = wcfh_dhl_gmail_token();
+    if ( is_wp_error( $token ) ) {
+        return $token;
+    }
+    $res = wp_remote_get( 'https://gmail.googleapis.com/gmail/v1/users/me' . $path, array(
+        'timeout' => 30,
+        'headers' => array( 'Authorization' => 'Bearer ' . $token ),
+    ) );
+    if ( is_wp_error( $res ) ) {
+        return $res;
+    }
+    if ( 200 !== wp_remote_retrieve_response_code( $res ) ) {
+        return new WP_Error( 'wcfh_dhl', 'Gmail API returned HTTP ' . wp_remote_retrieve_response_code( $res ) );
+    }
+    return json_decode( wp_remote_retrieve_body( $res ), true );
+}
+
+function wcfh_dhl_part_text( $part ) {
+    $text = '';
+    if ( ! empty( $part['body']['data'] ) && in_array( $part['mimeType'] ?? '', array( 'text/plain', 'text/html' ), true ) ) {
+        $text .= base64_decode( strtr( $part['body']['data'], '-_', '+/' ) ) . "\n";
+    }
+    foreach ( $part['parts'] ?? array() as $child ) {
+        $text .= wcfh_dhl_part_text( $child );
+    }
+    return $text;
+}
+
+function wcfh_dhl_extract_number( $text ) {
+    $text = wp_strip_all_tags( $text );
+    if ( preg_match( '/Trackingnummer[^\d]{0,20}(\d{12,20})/i', $text, $m ) || preg_match( '/\b(\d{20}|\d{12,14}|[A-Z]{2}\d{9}[A-Z]{2})\b/', $text, $m ) ) {
+        return $m[1];
+    }
+    return '';
+}
+
+// Returns the number of new tracking emails handled, or a WP_Error.
+function wcfh_dhl_poll_mailbox() {
+    $s    = wcfh_dhl_settings();
+    $list = wcfh_dhl_gmail_get( '/messages?maxResults=20&q=' . rawurlencode( 'in:inbox newer_than:30d subject:"' . $s['subject_filter'] . '"' ) );
+    if ( is_wp_error( $list ) ) {
+        return $list;
+    }
+    $seen  = (array) get_option( 'wcfh_dhl_seen_msgs', array() );
+    $count = 0;
+    foreach ( $list['messages'] ?? array() as $item ) {
+        if ( in_array( $item['id'], $seen, true ) ) {
+            continue;
+        }
+        $msg = wcfh_dhl_gmail_get( '/messages/' . rawurlencode( $item['id'] ) . '?format=full' );
+        if ( is_wp_error( $msg ) ) {
+            return $msg;
+        }
+        $seen[] = $item['id'];
+        $number = wcfh_dhl_extract_number( wcfh_dhl_part_text( $msg['payload'] ?? array() ) );
+        if ( $number ) {
+            wcfh_dhl_track( $number, 'gmail' );
+            $count++;
+        }
+    }
+    update_option( 'wcfh_dhl_seen_msgs', array_slice( $seen, -200 ), false );
+    return $count;
+}
+
+// Cron: poll Gmail for new numbers, then re-check anything not yet delivered (emails only on change).
+function wcfh_dhl_run() {
+    $result = get_option( 'wcfh_dhl_refresh_token' ) ? wcfh_dhl_poll_mailbox() : 0;
+    foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $number => $row ) {
+        $age = time() - (int) ( $row['added'] ?? 0 );
+        if ( empty( $row['delivered'] ) && $age < 60 * DAY_IN_SECONDS && time() - (int) ( $row['checked'] ?? 0 ) > 20 * MINUTE_IN_SECONDS ) {
+            wcfh_dhl_track( (string) $number, $row['source'] ?? 'manual' );
+        }
+    }
+    return $result;
+}
+
+add_filter( 'cron_schedules', function ( $schedules ) {
+    $schedules['wcfh_30min'] = array( 'interval' => 30 * MINUTE_IN_SECONDS, 'display' => 'Every 30 minutes' );
+    return $schedules;
+} );
+add_action( 'admin_init', function () {
+    if ( ! wp_next_scheduled( 'wcfh_dhl_cron' ) ) {
+        wp_schedule_event( time() + 60, 'wcfh_30min', 'wcfh_dhl_cron' );
+    }
+} );
+add_action( 'wcfh_dhl_cron', 'wcfh_dhl_run' );
+
+// ---- Admin actions ----
+
+add_action( 'admin_post_wcfh_dhl_save', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_save' );
+    $old = wcfh_dhl_settings();
+    $in  = wp_unslash( $_POST );
+    $new = array(
+        'api'            => in_array( $in['api'] ?? '', array( 'parcel_de', 'unified' ), true ) ? $in['api'] : 'parcel_de',
+        'appname'        => sanitize_text_field( $in['appname'] ?? '' ),
+        'zip'            => sanitize_text_field( $in['zip'] ?? '' ),
+        'client_id'      => sanitize_text_field( $in['client_id'] ?? '' ),
+        'notify_to'      => sanitize_email( $in['notify_to'] ?? '' ) ?: get_option( 'admin_email' ),
+        'subject_filter' => sanitize_text_field( $in['subject_filter'] ?? '' ) ?: 'tracking number',
+    );
+    // Blank secret fields keep the stored value.
+    foreach ( array( 'api_key', 'app_password', 'client_secret' ) as $secret ) {
+        $new[ $secret ] = '' !== trim( (string) ( $in[ $secret ] ?? '' ) ) ? sanitize_text_field( $in[ $secret ] ) : $old[ $secret ];
+    }
+    update_option( 'wcfh_dhl_settings', $new, false );
+    delete_transient( 'wcfh_dhl_access_token' );
+    wcfh_dhl_back( 'Settings saved.' );
+} );
+
+add_action( 'admin_post_wcfh_dhl_lookup', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_lookup' );
+    $number = preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_POST['tracking_number'] ?? '' ) );
+    if ( '' === $number ) {
+        wcfh_dhl_back( 'Enter a tracking number.' );
+    }
+    $info = wcfh_dhl_track( $number, 'manual' );
+    wcfh_dhl_back( str_replace( "\n", ' | ', wcfh_dhl_report( $number, $info ) ) . ' (also emailed to you if new or changed)' );
+} );
+
+add_action( 'admin_post_wcfh_dhl_run_now', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_run_now' );
+    $result = wcfh_dhl_run();
+    wcfh_dhl_back( is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : 'Checked. New tracking emails found: ' . (int) $result );
+} );
+
+add_action( 'admin_post_wcfh_dhl_connect', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_connect' );
+    $s = wcfh_dhl_settings();
+    if ( ! $s['client_id'] || ! $s['client_secret'] ) {
+        wcfh_dhl_back( 'Save the Google client ID and secret first.' );
+    }
+    wp_redirect( 'https://accounts.google.com/o/oauth2/v2/auth?' . http_build_query( array(
+        'client_id'     => $s['client_id'],
+        'redirect_uri'  => wcfh_dhl_redirect_uri(),
+        'response_type' => 'code',
+        'scope'         => 'https://www.googleapis.com/auth/gmail.readonly',
+        'access_type'   => 'offline',
+        'prompt'        => 'consent',
+        'state'         => wp_create_nonce( 'wcfh_dhl_oauth' ),
+    ) ) );
+    exit;
+} );
+
+add_action( 'admin_post_wcfh_dhl_oauth', function () {
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_GET['state'] ?? '' ) ), 'wcfh_dhl_oauth' ) ) {
+        wp_die( 'Invalid request.' );
+    }
+    $s   = wcfh_dhl_settings();
+    $res = wp_remote_post( 'https://oauth2.googleapis.com/token', array( 'timeout' => 30, 'body' => array(
+        'code'          => sanitize_text_field( wp_unslash( $_GET['code'] ?? '' ) ),
+        'client_id'     => $s['client_id'],
+        'client_secret' => $s['client_secret'],
+        'redirect_uri'  => wcfh_dhl_redirect_uri(),
+        'grant_type'    => 'authorization_code',
+    ) ) );
+    $body = is_wp_error( $res ) ? array() : json_decode( wp_remote_retrieve_body( $res ), true );
+    if ( empty( $body['refresh_token'] ) ) {
+        wcfh_dhl_back( 'Google did not return a refresh token. Try Connect again.' );
+    }
+    update_option( 'wcfh_dhl_refresh_token', $body['refresh_token'], false );
+    delete_transient( 'wcfh_dhl_access_token' );
+    wcfh_dhl_back( 'Gmail connected.' );
+} );
+
+add_action( 'admin_post_wcfh_dhl_disconnect', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_disconnect' );
+    delete_option( 'wcfh_dhl_refresh_token' );
+    delete_transient( 'wcfh_dhl_access_token' );
+    wcfh_dhl_back( 'Gmail disconnected.' );
+} );
+
+// ---- Page ----
+
+function wcfh_dhl_render_page() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        return;
+    }
+    $s         = wcfh_dhl_settings();
+    $connected = (bool) get_option( 'wcfh_dhl_refresh_token' );
+    $post      = esc_url( admin_url( 'admin-post.php' ) );
+    $secret    = function ( $value ) {
+        return $value ? 'placeholder="(saved - leave blank to keep)"' : '';
+    };
+
+    echo '<div class="wrap"><h1>DHL Tracker</h1>';
+    if ( ! empty( $_GET['wcfh_dhl_notice'] ) ) {
+        echo '<div class="notice notice-info"><p>' . esc_html( rawurldecode( wp_unslash( $_GET['wcfh_dhl_notice'] ) ) ) . '</p></div>';
+    }
+
+    echo '<h2>Look up a tracking number</h2><form method="post" action="' . $post . '">';
+    wp_nonce_field( 'wcfh_dhl_lookup' );
+    echo '<input type="hidden" name="action" value="wcfh_dhl_lookup"><input type="text" name="tracking_number" class="regular-text" placeholder="00340434267299354911"> ';
+    submit_button( 'Look up and email me', 'primary', '', false );
+    echo '</form>';
+
+    echo '<h2>Tracked shipments</h2>';
+    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    if ( ! $tracked ) {
+        echo '<p>None yet.</p>';
+    } else {
+        echo '<table class="widefat striped" style="max-width:900px"><thead><tr><th>Number</th><th>Status</th><th>Est. delivery</th><th>Checked</th><th>Source</th></tr></thead><tbody>';
+        foreach ( array_reverse( $tracked, true ) as $number => $row ) {
+            printf(
+                '<tr><td><a href="%s" target="_blank" rel="noopener">%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>',
+                esc_url( 'https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?piececode=' . rawurlencode( (string) $number ) ),
+                esc_html( (string) $number ),
+                esc_html( $row['status'] ?? '' ),
+                esc_html( ! empty( $row['delivered'] ) ? 'Delivered' : ( $row['estimated'] ?? '' ) ),
+                esc_html( ! empty( $row['checked'] ) ? human_time_diff( $row['checked'] ) . ' ago' : '' ),
+                esc_html( $row['source'] ?? '' )
+            );
+        }
+        echo '</tbody></table>';
+    }
+
+    echo '<h2>Gmail</h2><p>Status: <strong>' . ( $connected ? 'Connected' : 'Not connected' ) . '</strong>. Checked every 30 minutes for inbox emails whose subject contains "' . esc_html( $s['subject_filter'] ) . '".</p>';
+    echo '<form method="post" action="' . $post . '" style="display:inline">';
+    wp_nonce_field( $connected ? 'wcfh_dhl_disconnect' : 'wcfh_dhl_connect' );
+    echo '<input type="hidden" name="action" value="' . ( $connected ? 'wcfh_dhl_disconnect' : 'wcfh_dhl_connect' ) . '">';
+    submit_button( $connected ? 'Disconnect Gmail' : 'Connect Gmail', 'secondary', '', false );
+    echo '</form> <form method="post" action="' . $post . '" style="display:inline">';
+    wp_nonce_field( 'wcfh_dhl_run_now' );
+    echo '<input type="hidden" name="action" value="wcfh_dhl_run_now">';
+    submit_button( 'Check now', 'secondary', '', false );
+    echo '</form>';
+
+    echo '<h2>Settings</h2><form method="post" action="' . $post . '">';
+    wp_nonce_field( 'wcfh_dhl_save' );
+    echo '<input type="hidden" name="action" value="wcfh_dhl_save"><table class="form-table">';
+    $row = function ( $label, $html ) {
+        echo '<tr><th>' . esc_html( $label ) . '</th><td>' . $html . '</td></tr>';
+    };
+    $row( 'DHL API', '<select name="api"><option value="parcel_de"' . selected( $s['api'], 'parcel_de', false ) . '>Parcel DE Tracking</option><option value="unified"' . selected( $s['api'], 'unified', false ) . '>Shipment Tracking - Unified</option></select>' );
+    $row( 'DHL API key', '<input type="password" name="api_key" class="regular-text" autocomplete="off" ' . $secret( $s['api_key'] ) . '>' );
+    $row( 'DHL business login (Parcel DE only)', '<input type="text" name="appname" value="' . esc_attr( $s['appname'] ) . '" placeholder="user" autocomplete="off"> <input type="password" name="app_password" autocomplete="off" ' . $secret( $s['app_password'] ) . '>' );
+    $row( 'Recipient postcode (Parcel DE, optional)', '<input type="text" name="zip" value="' . esc_attr( $s['zip'] ) . '">' );
+    $row( 'Email results to', '<input type="email" name="notify_to" class="regular-text" value="' . esc_attr( $s['notify_to'] ) . '">' );
+    $row( 'Email subject contains', '<input type="text" name="subject_filter" class="regular-text" value="' . esc_attr( $s['subject_filter'] ) . '">' );
+    $row( 'Google OAuth client ID', '<input type="text" name="client_id" class="large-text" value="' . esc_attr( $s['client_id'] ) . '">' );
+    $row( 'Google OAuth client secret', '<input type="password" name="client_secret" class="regular-text" autocomplete="off" ' . $secret( $s['client_secret'] ) . '>' );
+    echo '</table><p class="description">The Google client must be a <em>Web application</em> with this authorised redirect URI: <code>' . esc_html( wcfh_dhl_redirect_uri() ) . '</code></p>';
+    submit_button( 'Save settings' );
+    echo '</form></div>';
+}
