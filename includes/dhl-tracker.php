@@ -583,6 +583,21 @@ add_action( 'admin_post_wcfh_dhl_run_now', function () {
     wcfh_dhl_back( is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : 'Checked. New tracking emails found: ' . (int) $result . '. ' . get_option( 'wcfh_dhl_last_summary', '' ) );
 } );
 
+add_action( 'admin_post_wcfh_dhl_unlink', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_unlink' );
+    $order = wc_get_order( absint( $_REQUEST['order_id'] ?? 0 ) );
+    if ( $order ) {
+        $number = (string) $order->get_meta( '_wcfh_dhl_tracking' );
+        $order->delete_meta_data( '_wcfh_dhl_tracking' );
+        if ( 'dhl_shipped' === (string) $order->get_meta( '_wcfh_fulfillment_status' ) ) {
+            $order->delete_meta_data( '_wcfh_fulfillment_status' );
+        }
+        $order->add_order_note( sprintf( 'DHL tracking %s unlinked manually.', $number ) );
+        $order->save();
+    }
+    wcfh_dhl_back( 'DHL tracking unlinked from the order.' );
+} );
+
 add_action( 'admin_post_wcfh_dhl_connect', function () {
     wcfh_dhl_guard( 'wcfh_dhl_connect' );
     $s = wcfh_dhl_settings();
