@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.0
+ * Version: 2.46.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4117,6 +4117,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 125px;">Label Instructions</th>
                         <th style="width: 75px;">Casafan PO</th>
                         <th style="width: 75px;">Xero Inv #</th>
+                        <th style="width: 80px;">Casa Inv #</th>
                         <th style="width: 45px;">Boxes</th>
                         <th style="width: 52px;">Total kg</th>
                         <th style="width: 62px;">Label Date</th>
@@ -4127,7 +4128,7 @@ function wcfh_render_dashboard_page() {
                 <tbody>
                     <?php if ( empty( $orders ) ) : ?>
                         <tr>
-                            <td colspan="13"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
+                            <td colspan="14"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
                         </tr>
                     <?php else : ?>
                         <?php $pinned_row_no = 0; foreach ( $orders as $order ) :
@@ -4281,6 +4282,9 @@ function wcfh_render_dashboard_page() {
                                            style="width: 100%;" />
                                 </td>
                                 <td>
+                                    <?php $casa_inv = (string) $order->get_meta( '_wcfh_casa_proforma' ); echo '' !== $casa_inv ? esc_html( $casa_inv ) : '—'; ?>
+                                </td>
+                                <td>
                                     <input type="number"
                                            name="parcel_count[<?php echo esc_attr( $order_id ); ?>]"
                                            value="<?php echo esc_attr( $default_boxes ); ?>"
@@ -4380,11 +4384,11 @@ function wcfh_render_dashboard_page() {
                             } catch ( Throwable $row_err ) {
                                 ob_end_clean();
                                 // Show the failed order instead of silently dropping it from the list.
-                                echo '<tr class="wcfh-row-error"><td colspan="13" style="background:#fcf0f1;">Order <a href="' . esc_url( is_object( $order ) && method_exists( $order, 'get_edit_order_url' ) ? $order->get_edit_order_url() : '#' ) . '">#' . esc_html( is_object( $order ) && method_exists( $order, 'get_order_number' ) ? $order->get_order_number() : '?' ) . '</a> could not be displayed: ' . esc_html( $row_err->getMessage() ) . '</td></tr>';
+                                echo '<tr class="wcfh-row-error"><td colspan="14" style="background:#fcf0f1;">Order <a href="' . esc_url( is_object( $order ) && method_exists( $order, 'get_edit_order_url' ) ? $order->get_edit_order_url() : '#' ) . '">#' . esc_html( is_object( $order ) && method_exists( $order, 'get_order_number' ) ? $order->get_order_number() : '?' ) . '</a> could not be displayed: ' . esc_html( $row_err->getMessage() ) . '</td></tr>';
                             }
                         endforeach; ?>
                         <tr id="wcfh-no-matching-rows" style="display: none;">
-                            <td colspan="13">No orders match the current search or status filters.</td>
+                            <td colspan="14">No orders match the current search or status filters.</td>
                         </tr>
                     <?php endif; ?>
                 </tbody>
