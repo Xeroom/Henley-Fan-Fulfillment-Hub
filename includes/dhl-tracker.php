@@ -714,7 +714,7 @@ function wcfh_dhl_render_page() {
         echo '</tbody></table>';
     }
 
-    echo '<h2>Gmail</h2><p>Status: <strong>' . ( $connected ? 'Connected' : 'Not connected' ) . '</strong>. Checked every 30 minutes for inbox emails whose subject contains "' . esc_html( $s['subject_filter'] ) . '".</p>';
+    echo '<h2>Gmail</h2><p>Status: <strong>' . ( $connected ? 'Connected' : 'Not connected' ) . '</strong>. Checked hourly, Mon–Fri 8am–6pm, for inbox emails whose subject contains "' . esc_html( $s['subject_filter'] ) . '".</p>';
     echo '<form method="post" action="' . $post . '" style="display:inline">';
     wp_nonce_field( $connected ? 'wcfh_dhl_disconnect' : 'wcfh_dhl_connect' );
     echo '<input type="hidden" name="action" value="' . ( $connected ? 'wcfh_dhl_disconnect' : 'wcfh_dhl_connect' ) . '">';
