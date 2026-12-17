@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.44.2
+ * Version: 2.45.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.44.2';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.45.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3922,6 +3922,8 @@ function wcfh_render_dashboard_page() {
                 .wcfh-today-labelled.wcfh-st-done > th, .wcfh-today-labelled.wcfh-st-done > td { background:#e3f4e8 !important; }
                 .wcfh-today-labelled.wcfh-st-done.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-st-done.wcfh-today-alt > td { background:#c8e8d2 !important; }
                 .wcfh-today-labelled.wcfh-st-done > th.check-column { box-shadow:inset 4px 0 0 #1e8e3e; }
+                .wcfh-order-row.wcfh-st-dhl > th, .wcfh-order-row.wcfh-st-dhl > td { background:#dbeafe !important; }
+                .wcfh-order-row.wcfh-st-dhl > th.check-column { box-shadow:inset 4px 0 0 #2563eb; }
                 .wcfh-unpin-row { display:none !important; margin-top:4px !important; }
                 .wcfh-today-labelled .wcfh-unpin-row { display:inline-block !important; }
                 .wcfh-dn-line.wcfh-dn-off { opacity:.5; text-decoration:line-through; }
@@ -4213,6 +4215,8 @@ function wcfh_render_dashboard_page() {
                                     echo ' wcfh-st-dn';
                                 } elseif ( $apc_consignment || $apc_order_id ) {
                                     echo ' wcfh-st-label';
+                                } elseif ( 'dhl_shipped' === $fulfillment_status ) {
+                                    echo ' wcfh-st-dhl';
                                 }
                                 if ( in_array( (int) $order_id, $pinned_ids, true ) ) {
                                     echo ' wcfh-today-labelled' . ( ( $pinned_row_no++ % 2 ) ? ' wcfh-today-alt' : '' );
@@ -4296,6 +4300,11 @@ function wcfh_render_dashboard_page() {
                                     <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
                                 </td>
                                 <td class="wcfh-status-cell">
+                                    <?php $dhl_tracking = (string) $order->get_meta( '_wcfh_dhl_tracking' ); if ( '' !== $dhl_tracking ) : ?>
+                                        <span style="display:inline-block; background:#2563eb; color:#fff; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
+                                            🚚 DHL shipped: <a href="<?php echo esc_url( wcfh_dhl_track_url( $dhl_tracking ) ); ?>" target="_blank" rel="noopener" style="color:#fff;"><?php echo esc_html( $dhl_tracking ); ?></a>
+                                        </span><br>
+                                    <?php endif; ?>
                                     <?php if ( $sent_po ) : ?>
                                         <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             ✓ <?php echo esc_html( $sent_po ); ?>
@@ -5843,6 +5852,7 @@ function wcfh_get_fulfillment_statuses() {
         'confirmed'   => 'Order confirmed from Casa',
         'backorder'   => 'Back order at Casa',
         'shipped'     => 'Order shipped from Casa',
+        'dhl_shipped' => 'DHL shipped',
         'arrived'     => 'Order arrived at Office',
         'despatch'    => 'Despatch',
         'collected'   => 'Collected',
@@ -5877,6 +5887,7 @@ function wcfh_get_fulfillment_flag_html( $status ) {
         'confirmed'   => array( '#cffafe', '#0e7490' ),
         'backorder'   => array( '#fee2e2', '#b91c1c' ),
         'shipped'     => array( '#fef3c7', '#b45309' ),
+        'dhl_shipped' => array( '#2563eb', '#ffffff' ),
         'arrived'     => array( '#ede9fe', '#6d28d9' ),
         'despatch'    => array( '#d1fae5', '#047857' ),
         'collected'   => array( '#047857', '#ffffff' ),

@@ -140,6 +140,10 @@ function wcfh_dhl_lookup_parcel_de( $number, $s ) {
     );
 }
 
+function wcfh_dhl_track_url( $number ) {
+    return 'https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?piececode=' . rawurlencode( $number );
+}
+
 function wcfh_dhl_report( $number, $info ) {
     $lines = array( 'DHL tracking number: ' . $number );
     if ( ! empty( $info['error'] ) ) {
@@ -154,7 +158,7 @@ function wcfh_dhl_report( $number, $info ) {
         }
         $lines[] = 'Status: ' . $info['status'] . ' (' . ( $info['status_time'] ?: 'n/a' ) . ')';
     }
-    $lines[] = 'Track online: https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?piececode=' . rawurlencode( $number );
+    $lines[] = 'Track online: ' . wcfh_dhl_track_url( $number );
     return implode( "\n", $lines );
 }
 
@@ -247,6 +251,37 @@ function wcfh_dhl_extract_number( $text ) {
     return '';
 }
 
+function wcfh_dhl_extract_po( $text ) {
+    return preg_match( '/\bPO\s*[:#.\-]?\s*(\d{3,8})\b/i', wp_strip_all_tags( $text ), $m ) ? $m[1] : '';
+}
+
+// Puts the DHL number on the order(s) holding this Casa PO and moves them to "DHL shipped". Returns orders updated.
+function wcfh_dhl_link_orders( $number, $po ) {
+    if ( '' === $po || ! function_exists( 'wc_get_orders' ) ) {
+        return 0;
+    }
+    $orders = wc_get_orders( array(
+        'type'       => 'shop_order',
+        'status'     => array_keys( wc_get_order_statuses() ),
+        'limit'      => 20,
+        'meta_query' => array( array( 'key' => '_casafan_po_number', 'value' => $po ) ),
+    ) );
+    $count = 0;
+    foreach ( $orders as $order ) {
+        if ( is_a( $order, 'WC_Order_Refund' ) ) {
+            continue;
+        }
+        if ( (string) $order->get_meta( '_wcfh_dhl_tracking' ) !== $number ) {
+            $order->update_meta_data( '_wcfh_dhl_tracking', $number );
+            $order->add_order_note( sprintf( 'Casa shipped via DHL for PO %s. Tracking number %s: %s', $po, $number, wcfh_dhl_track_url( $number ) ) );
+        }
+        wcfh_advance_fulfillment_status( $order, 'dhl_shipped' );
+        $order->save();
+        $count++;
+    }
+    return $count;
+}
+
 // Returns the number of new tracking emails handled, or a WP_Error.
 function wcfh_dhl_poll_mailbox() {
     $s    = wcfh_dhl_settings();
@@ -265,9 +300,17 @@ function wcfh_dhl_poll_mailbox() {
             return $msg;
         }
         $seen[] = $item['id'];
-        $number = wcfh_dhl_extract_number( wcfh_dhl_part_text( $msg['payload'] ?? array() ) );
+        $text   = wcfh_dhl_part_text( $msg['payload'] ?? array() );
+        $number = wcfh_dhl_extract_number( $text );
         if ( $number ) {
             wcfh_dhl_track( $number, 'gmail' );
+            $po = wcfh_dhl_extract_po( $text );
+            if ( '' !== $po ) {
+                $tracked                    = (array) get_option( 'wcfh_dhl_tracked', array() );
+                $tracked[ $number ]['po']   = $po;
+                $tracked[ $number ]['linked'] = false;
+                update_option( 'wcfh_dhl_tracked', $tracked, false );
+            }
             $count++;
         }
     }
@@ -278,6 +321,14 @@ function wcfh_dhl_poll_mailbox() {
 // Cron: poll Gmail for new numbers, then re-check anything not yet delivered (emails only on change).
 function wcfh_dhl_run() {
     $result = get_option( 'wcfh_dhl_refresh_token' ) ? wcfh_dhl_poll_mailbox() : 0;
+    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    foreach ( $tracked as $number => $row ) {
+        if ( ! empty( $row['po'] ) && empty( $row['linked'] ) && wcfh_dhl_link_orders( (string) $number, $row['po'] ) ) {
+            $fresh                         = (array) get_option( 'wcfh_dhl_tracked', array() );
+            $fresh[ $number ]['linked']    = true;
+            update_option( 'wcfh_dhl_tracked', $fresh, false );
+        }
+    }
     foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $number => $row ) {
         $age = time() - (int) ( $row['added'] ?? 0 );
         if ( empty( $row['delivered'] ) && $age < 60 * DAY_IN_SECONDS && time() - (int) ( $row['checked'] ?? 0 ) > 20 * MINUTE_IN_SECONDS ) {
