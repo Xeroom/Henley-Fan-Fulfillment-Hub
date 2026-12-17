@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.3
+ * Version: 2.46.6
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.3';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.6';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3942,7 +3942,7 @@ function wcfh_render_dashboard_page() {
                             ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
                         </button>
                         <?php if ( get_option( 'wcfh_dhl_refresh_token' ) ) : ?>
-                            <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_run_now&wcfh_return=hub' ), 'wcfh_dhl_run_now' ) ); ?>">🚚 Check DHL tracking emails</a>
+                            <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_run_now&wcfh_return=hub' ), 'wcfh_dhl_run_now' ) ); ?>">🚚 Check Casa Emails</a>
                         <?php endif; ?>
                     </div>
                 </div>
@@ -4219,12 +4219,12 @@ function wcfh_render_dashboard_page() {
                                 // Traffic light: red = selected, light amber = APC label, dark amber = + delivery note, green = completed.
                                 if ( $wc_status === 'completed' ) {
                                     echo ' wcfh-st-done';
+                                } elseif ( 'dhl_shipped' === $fulfillment_status || '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
+                                    echo ' wcfh-st-dhl';
                                 } elseif ( ( $apc_consignment || $apc_order_id ) && $dn_sent_to ) {
                                     echo ' wcfh-st-dn';
                                 } elseif ( $apc_consignment || $apc_order_id ) {
                                     echo ' wcfh-st-label';
-                                } elseif ( 'dhl_shipped' === $fulfillment_status ) {
-                                    echo ' wcfh-st-dhl';
                                 }
                                 if ( in_array( (int) $order_id, $pinned_ids, true ) ) {
                                     echo ' wcfh-today-labelled' . ( ( $pinned_row_no++ % 2 ) ? ' wcfh-today-alt' : '' );
@@ -4314,6 +4314,7 @@ function wcfh_render_dashboard_page() {
                                     <?php $dhl_tracking = (string) $order->get_meta( '_wcfh_dhl_tracking' ); if ( '' !== $dhl_tracking ) : ?>
                                         <span style="display:inline-block; background:#2563eb; color:#fff; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             🚚 DHL shipped: <a href="<?php echo esc_url( wcfh_dhl_track_url( $dhl_tracking ) ); ?>" target="_blank" rel="noopener" style="color:#fff;"><?php echo esc_html( $dhl_tracking ); ?></a>
+                                            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_unlink&wcfh_return=hub&order_id=' . (int) $order_id ), 'wcfh_dhl_unlink' ) ); ?>" onclick="return confirm('Remove this DHL tracking link from the order?');" title="Unlink tracking" style="color:#fff;text-decoration:none;margin-left:4px;">✕</a>
                                         </span><br>
                                     <?php endif; ?>
                                     <?php if ( $sent_po ) : ?>
