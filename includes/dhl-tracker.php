@@ -309,7 +309,18 @@ function wcfh_dhl_link_invoice( $po, $invoice ) {
             $order->update_meta_data( '_wcfh_casa_invoice', $invoice );
             $order->add_order_note( sprintf( 'Casa processed PO %s from stock, invoice %s received.', $po, $invoice ) );
         }
-        wcfh_advance_fulfillment_status( $order, 'confirmed' );
+        $pi_codes  = (array) ( get_option( 'wcfh_dhl_pi_codes', array() )[ $po ] ?? array() );
+        $inv_codes = (array) ( get_option( 'wcfh_dhl_inv_codes', array() )[ $po ] ?? array() );
+        $missing   = ( $pi_codes && $inv_codes ) ? array_values( array_diff( $pi_codes, $inv_codes ) ) : array();
+        if ( $missing ) {
+            if ( (string) $order->get_meta( '_wcfh_casa_backorder' ) !== implode( ', ', $missing ) ) {
+                $order->update_meta_data( '_wcfh_casa_backorder', implode( ', ', $missing ) );
+                $order->add_order_note( 'Back order at Casa (on proforma but not invoiced): ' . implode( ', ', $missing ) );
+            }
+            wcfh_advance_fulfillment_status( $order, 'backorder' );
+        } else {
+            wcfh_advance_fulfillment_status( $order, 'confirmed' );
+        }
         $order->save();
         $count++;
     }
@@ -356,19 +367,23 @@ function wcfh_dhl_pdf_text( $pdf ) {
     return $text;
 }
 
-function wcfh_dhl_po_from_pdfs( $msg ) {
+function wcfh_dhl_pdf_texts( $msg ) {
+    $out = '';
     foreach ( wcfh_dhl_pdf_attachments( $msg['payload'] ?? array() ) as $aid ) {
         $att = wcfh_dhl_gmail_get( '/messages/' . rawurlencode( $msg['id'] ) . '/attachments/' . rawurlencode( $aid ) );
         if ( is_wp_error( $att ) || empty( $att['data'] ) ) {
             continue;
         }
-        $pdf = base64_decode( strtr( $att['data'], '-_', '+/' ) );
-        $po  = wcfh_dhl_extract_po( wcfh_dhl_pdf_text( (string) $pdf ) . ' ' . $pdf );
-        if ( '' !== $po ) {
-            return $po;
-        }
+        $pdf  = (string) base64_decode( strtr( $att['data'], '-_', '+/' ) );
+        $out .= "\n" . wcfh_dhl_pdf_text( $pdf );
     }
-    return '';
+    return $out;
+}
+
+// Henley SKUs ("your code no.") printed on a Casa PI/invoice.
+function wcfh_dhl_pdf_codes( $text ) {
+    preg_match_all( '/your\s*code\s*no\.?\s*:?\s*([A-Z0-9]{5,})/i', $text, $m );
+    return array_values( array_unique( array_map( 'strtoupper', $m[1] ) ) );
 }
 
 function wcfh_dhl_header( $msg, $name ) {
@@ -403,6 +418,12 @@ function wcfh_dhl_poll_mailbox() {
         if ( preg_match( '/Proforma\s+Invoice\s+(?:number\s+)?(\d+)/i', $subject, $pi ) ) {
             $po = wcfh_dhl_extract_po( $subject . ' ' . $text );
             if ( '' !== $po ) {
+                $codes = wcfh_dhl_pdf_codes( wcfh_dhl_pdf_texts( $msg ) );
+                if ( $codes ) {
+                    $all        = (array) get_option( 'wcfh_dhl_pi_codes', array() );
+                    $all[ $po ] = $codes;
+                    update_option( 'wcfh_dhl_pi_codes', array_slice( $all, -100, null, true ), false );
+                }
                 $pending        = (array) get_option( 'wcfh_dhl_pending_pi', array() );
                 $pending[ $po ] = $pi[1];
                 update_option( 'wcfh_dhl_pending_pi', $pending, false );
@@ -412,10 +433,17 @@ function wcfh_dhl_poll_mailbox() {
         }
         if ( preg_match( '/Invoice\s+No\.?\s*(\d+)/i', $subject, $inv ) ) {
             $po = wcfh_dhl_extract_po( $subject . ' ' . $text );
+            $pdf_text = wcfh_dhl_pdf_texts( $msg );
             if ( '' === $po ) {
-                $po = wcfh_dhl_po_from_pdfs( $msg );
+                $po = wcfh_dhl_extract_po( $pdf_text );
             }
             if ( '' !== $po ) {
+                $codes = wcfh_dhl_pdf_codes( $pdf_text );
+                if ( $codes ) {
+                    $all        = (array) get_option( 'wcfh_dhl_inv_codes', array() );
+                    $all[ $po ] = $codes;
+                    update_option( 'wcfh_dhl_inv_codes', array_slice( $all, -100, null, true ), false );
+                }
                 $pending        = (array) get_option( 'wcfh_dhl_pending_inv', array() );
                 $pending[ $po ] = $inv[1];
                 update_option( 'wcfh_dhl_pending_inv', $pending, false );
