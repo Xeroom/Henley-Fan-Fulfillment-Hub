@@ -35,7 +35,8 @@ function wcfh_dhl_redirect_uri() {
 }
 
 function wcfh_dhl_back( $notice ) {
-    wp_safe_redirect( add_query_arg( array( 'page' => WCFH_DHL_PAGE, 'wcfh_dhl_notice' => rawurlencode( $notice ) ), admin_url( 'admin.php' ) ) );
+    $page = ( isset( $_REQUEST['wcfh_return'] ) && 'hub' === $_REQUEST['wcfh_return'] ) ? 'wc-casafan-apc-hub' : WCFH_DHL_PAGE;
+    wp_safe_redirect( add_query_arg( array( 'page' => $page, 'wcfh_dhl_notice' => rawurlencode( $notice ) ), admin_url( 'admin.php' ) ) );
     exit;
 }
 
@@ -289,7 +290,7 @@ function wcfh_dhl_poll_mailbox() {
     if ( is_wp_error( $list ) ) {
         return $list;
     }
-    $seen  = (array) get_option( 'wcfh_dhl_seen_msgs', array() );
+    $seen  = (array) get_option( 'wcfh_dhl_seen_msgs2', array() );
     $count = 0;
     foreach ( $list['messages'] ?? array() as $item ) {
         if ( in_array( $item['id'], $seen, true ) ) {
@@ -314,21 +315,33 @@ function wcfh_dhl_poll_mailbox() {
             $count++;
         }
     }
-    update_option( 'wcfh_dhl_seen_msgs', array_slice( $seen, -200 ), false );
+    update_option( 'wcfh_dhl_seen_msgs2', array_slice( $seen, -200 ), false );
     return $count;
 }
 
 // Cron: poll Gmail for new numbers, then re-check anything not yet delivered (emails only on change).
 function wcfh_dhl_run() {
     $result = get_option( 'wcfh_dhl_refresh_token' ) ? wcfh_dhl_poll_mailbox() : 0;
-    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $linked    = 0;
+    $unmatched = array();
+    $tracked   = (array) get_option( 'wcfh_dhl_tracked', array() );
     foreach ( $tracked as $number => $row ) {
-        if ( ! empty( $row['po'] ) && empty( $row['linked'] ) && wcfh_dhl_link_orders( (string) $number, $row['po'] ) ) {
-            $fresh                         = (array) get_option( 'wcfh_dhl_tracked', array() );
-            $fresh[ $number ]['linked']    = true;
-            update_option( 'wcfh_dhl_tracked', $fresh, false );
+        if ( empty( $row['po'] ) || ! empty( $row['linked'] ) ) {
+            continue;
+        }
+        if ( wcfh_dhl_link_orders( (string) $number, $row['po'] ) ) {
+            $tracked[ $number ]['linked'] = true;
+            $linked++;
+        } else {
+            $unmatched[] = $row['po'];
         }
     }
+    update_option( 'wcfh_dhl_tracked', $tracked, false );
+    $summary = $linked . ' order(s) marked DHL shipped.';
+    if ( $unmatched ) {
+        $summary .= ' No order with Casafan PO ' . implode( ', ', array_unique( $unmatched ) ) . ' yet.';
+    }
+    update_option( 'wcfh_dhl_last_summary', $summary, false );
     foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $number => $row ) {
         $age = time() - (int) ( $row['added'] ?? 0 );
         if ( empty( $row['delivered'] ) && $age < 60 * DAY_IN_SECONDS && time() - (int) ( $row['checked'] ?? 0 ) > 20 * MINUTE_IN_SECONDS ) {
@@ -386,7 +399,7 @@ add_action( 'admin_post_wcfh_dhl_lookup', function () {
 add_action( 'admin_post_wcfh_dhl_run_now', function () {
     wcfh_dhl_guard( 'wcfh_dhl_run_now' );
     $result = wcfh_dhl_run();
-    wcfh_dhl_back( is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : 'Checked. New tracking emails found: ' . (int) $result );
+    wcfh_dhl_back( is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : 'Checked. New tracking emails found: ' . (int) $result . '. ' . get_option( 'wcfh_dhl_last_summary', '' ) );
 } );
 
 add_action( 'admin_post_wcfh_dhl_connect', function () {

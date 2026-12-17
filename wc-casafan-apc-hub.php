@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.45.0
+ * Version: 2.45.1
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.45.0';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.45.1';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3855,6 +3855,10 @@ function wcfh_render_dashboard_page() {
         </h1>
         <p><strong>How to use:</strong> Select orders below, then use the panels to send POs to Casafan, create and email APC labels, or send delivery notes to Despatch locations.</p>
 
+        <?php if ( ! empty( $_GET['wcfh_dhl_notice'] ) ) : ?>
+            <div class="notice notice-info is-dismissible"><p><?php echo esc_html( rawurldecode( wp_unslash( $_GET['wcfh_dhl_notice'] ) ) ); ?></p></div>
+        <?php endif; ?>
+
         <?php if ( ! empty( $notice_message ) ) : ?>
             <div class="notice notice-<?php echo esc_attr( $notice_type ); ?> is-dismissible">
                 <p><?php echo wp_kses_post( $notice_message ); ?></p>
@@ -3937,6 +3941,9 @@ function wcfh_render_dashboard_page() {
                         <button type="submit" name="wcfh_action" value="send_casafan_po" class="button button-secondary">
                             ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
                         </button>
+                        <?php if ( get_option( 'wcfh_dhl_refresh_token' ) ) : ?>
+                            <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_run_now&wcfh_return=hub' ), 'wcfh_dhl_run_now' ) ); ?>">🚚 Check DHL tracking emails</a>
+                        <?php endif; ?>
                     </div>
                 </div>
 
