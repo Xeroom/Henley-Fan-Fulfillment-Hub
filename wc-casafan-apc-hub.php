@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.1
+ * Version: 2.46.2
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.1';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.2';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4282,7 +4282,7 @@ function wcfh_render_dashboard_page() {
                                            style="width: 100%;" />
                                 </td>
                                 <td>
-                                    <?php $casa_inv = (string) $order->get_meta( '_wcfh_casa_proforma' ); echo '' !== $casa_inv ? esc_html( $casa_inv ) : '—'; ?>
+                                    <?php $casa_inv = (string) $order->get_meta( '_wcfh_casa_invoice' ); $casa_pi = (string) $order->get_meta( '_wcfh_casa_proforma' ); echo '' !== $casa_inv ? esc_html( $casa_inv ) : '—'; if ( '' !== $casa_pi ) { echo '<br><span style="font-size:11px;color:#50575e;">PI ' . esc_html( $casa_pi ) . '</span>'; } ?>
                                 </td>
                                 <td>
                                     <input type="number"

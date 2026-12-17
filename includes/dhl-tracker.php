@@ -302,6 +302,75 @@ function wcfh_dhl_link_proforma( $po, $proforma ) {
     return $count;
 }
 
+function wcfh_dhl_link_invoice( $po, $invoice ) {
+    $count = 0;
+    foreach ( wcfh_dhl_find_orders_by_po( $po ) as $order ) {
+        if ( (string) $order->get_meta( '_wcfh_casa_invoice' ) !== $invoice ) {
+            $order->update_meta_data( '_wcfh_casa_invoice', $invoice );
+            $order->add_order_note( sprintf( 'Casa processed PO %s from stock, invoice %s received.', $po, $invoice ) );
+        }
+        wcfh_advance_fulfillment_status( $order, 'confirmed' );
+        $order->save();
+        $count++;
+    }
+    return $count;
+}
+
+// Collects PDF attachment ids from a Gmail message payload.
+function wcfh_dhl_pdf_attachments( $part ) {
+    $out = array();
+    if ( ! empty( $part['body']['attachmentId'] ) && preg_match( '/\.pdf$/i', (string) ( $part['filename'] ?? '' ) ) ) {
+        $out[] = $part['body']['attachmentId'];
+    }
+    foreach ( $part['parts'] ?? array() as $child ) {
+        $out = array_merge( $out, wcfh_dhl_pdf_attachments( $child ) );
+    }
+    return $out;
+}
+
+// Best-effort plain text from a simple PDF (inflates streams, reads Tj/TJ strings).
+function wcfh_dhl_pdf_text( $pdf ) {
+    $text = '';
+    if ( ! preg_match_all( '/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $m ) ) {
+        return '';
+    }
+    foreach ( $m[1] as $raw ) {
+        $data = function_exists( 'gzuncompress' ) ? @gzuncompress( $raw ) : false;
+        if ( false === $data && function_exists( 'gzinflate' ) ) {
+            $data = @gzinflate( substr( $raw, 2 ) );
+        }
+        if ( false === $data ) {
+            $data = $raw;
+        }
+        if ( preg_match_all( '/\[(.*?)\]\s*TJ|\(((?:[^()\\\\]|\\\\.)*)\)\s*Tj/s', $data, $t, PREG_SET_ORDER ) ) {
+            foreach ( $t as $hit ) {
+                $chunk = $hit[2] ?? '';
+                if ( '' !== ( $hit[1] ?? '' ) && preg_match_all( '/\(((?:[^()\\\\]|\\\\.)*)\)/s', $hit[1], $q ) ) {
+                    $chunk = implode( '', $q[1] );
+                }
+                $text .= stripcslashes( $chunk ) . ' ';
+            }
+            $text .= "\n";
+        }
+    }
+    return $text;
+}
+
+function wcfh_dhl_po_from_pdfs( $msg ) {
+    foreach ( wcfh_dhl_pdf_attachments( $msg['payload'] ?? array() ) as $aid ) {
+        $att = wcfh_dhl_gmail_get( '/messages/' . rawurlencode( $msg['id'] ) . '/attachments/' . rawurlencode( $aid ) );
+        if ( is_wp_error( $att ) || empty( $att['data'] ) ) {
+            continue;
+        }
+        $pdf = base64_decode( strtr( $att['data'], '-_', '+/' ) );
+        $po  = wcfh_dhl_extract_po( wcfh_dhl_pdf_text( (string) $pdf ) . ' ' . $pdf );
+        if ( '' !== $po ) {
+            return $po;
+        }
+    }
+    return '';
+}
+
 function wcfh_dhl_header( $msg, $name ) {
     foreach ( $msg['payload']['headers'] ?? array() as $h ) {
         if ( 0 === strcasecmp( $h['name'] ?? '', $name ) ) {
@@ -314,7 +383,7 @@ function wcfh_dhl_header( $msg, $name ) {
 // Returns the number of new tracking emails handled, or a WP_Error.
 function wcfh_dhl_poll_mailbox() {
     $s    = wcfh_dhl_settings();
-    $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( 'in:inbox newer_than:30d (subject:"' . $s['subject_filter'] . '" OR subject:"Proforma Invoice")' ) );
+    $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( 'in:inbox newer_than:30d (subject:"' . $s['subject_filter'] . '" OR subject:"Proforma Invoice" OR subject:"CasaFan Invoice")' ) );
     if ( is_wp_error( $list ) ) {
         return $list;
     }
@@ -338,6 +407,23 @@ function wcfh_dhl_poll_mailbox() {
                 $pending[ $po ] = $pi[1];
                 update_option( 'wcfh_dhl_pending_pi', $pending, false );
                 $count++;
+            }
+            continue;
+        }
+        if ( preg_match( '/Invoice\s+No\.?\s*(\d+)/i', $subject, $inv ) ) {
+            $po = wcfh_dhl_extract_po( $subject . ' ' . $text );
+            if ( '' === $po ) {
+                $po = wcfh_dhl_po_from_pdfs( $msg );
+            }
+            if ( '' !== $po ) {
+                $pending        = (array) get_option( 'wcfh_dhl_pending_inv', array() );
+                $pending[ $po ] = $inv[1];
+                update_option( 'wcfh_dhl_pending_inv', $pending, false );
+                $count++;
+            } else {
+                $nopo   = (array) get_option( 'wcfh_dhl_inv_nopo', array() );
+                $nopo[] = $inv[1];
+                update_option( 'wcfh_dhl_inv_nopo', array_slice( array_unique( $nopo ), -20 ), false );
             }
             continue;
         }
@@ -388,7 +474,23 @@ function wcfh_dhl_run() {
         }
     }
     update_option( 'wcfh_dhl_pending_pi', $pending, false );
-    $summary = $linked . ' order(s) marked DHL shipped, ' . $pi_done . ' marked PI Order Confirmed.';
+    $pending = (array) get_option( 'wcfh_dhl_pending_inv', array() );
+    $inv_done = 0;
+    foreach ( $pending as $po => $invoice ) {
+        $po = (string) $po;
+        if ( wcfh_dhl_link_invoice( $po, (string) $invoice ) ) {
+            unset( $pending[ $po ] );
+            $inv_done++;
+        } else {
+            $unmatched[] = $po;
+        }
+    }
+    update_option( 'wcfh_dhl_pending_inv', $pending, false );
+    $summary = $linked . ' order(s) marked DHL shipped, ' . $pi_done . ' marked PI Order Confirmed, ' . $inv_done . ' Casa invoice(s) saved.';
+    $nopo = (array) get_option( 'wcfh_dhl_inv_nopo', array() );
+    if ( $nopo ) {
+        $summary .= ' No PO found in Casa invoice(s) ' . implode( ', ', $nopo ) . '.';
+    }
     if ( $unmatched ) {
         $summary .= ' No order with Casafan PO ' . implode( ', ', array_unique( $unmatched ) ) . ' yet.';
     }
