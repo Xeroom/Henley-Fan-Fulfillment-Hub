@@ -532,16 +532,20 @@ function wcfh_dhl_run() {
     return $result;
 }
 
-add_filter( 'cron_schedules', function ( $schedules ) {
-    $schedules['wcfh_30min'] = array( 'interval' => 30 * MINUTE_IN_SECONDS, 'display' => 'Every 30 minutes' );
-    return $schedules;
-} );
+// Hourly, but only runs Mon-Fri 08:00-18:00 (site time); the Check button works any time.
 add_action( 'admin_init', function () {
-    if ( ! wp_next_scheduled( 'wcfh_dhl_cron' ) ) {
-        wp_schedule_event( time() + 60, 'wcfh_30min', 'wcfh_dhl_cron' );
+    if ( 'hourly' !== wp_get_schedule( 'wcfh_dhl_cron' ) ) {
+        wp_clear_scheduled_hook( 'wcfh_dhl_cron' );
+        wp_schedule_event( time() + 60, 'hourly', 'wcfh_dhl_cron' );
     }
 } );
-add_action( 'wcfh_dhl_cron', 'wcfh_dhl_run' );
+add_action( 'wcfh_dhl_cron', function () {
+    $day  = (int) wp_date( 'N' );
+    $hour = (int) wp_date( 'G' );
+    if ( $day <= 5 && $hour >= 8 && $hour < 18 ) {
+        wcfh_dhl_run();
+    }
+} );
 
 // ---- Admin actions ----
 
@@ -710,7 +714,7 @@ function wcfh_dhl_render_page() {
         echo '</tbody></table>';
     }
 
-    echo '<h2>Gmail</h2><p>Status: <strong>' . ( $connected ? 'Connected' : 'Not connected' ) . '</strong>. Checked every 30 minutes for inbox emails whose subject contains "' . esc_html( $s['subject_filter'] ) . '".</p>';
+    echo '<h2>Gmail</h2><p>Status: <strong>' . ( $connected ? 'Connected' : 'Not connected' ) . '</strong>. Checked hourly, Mon–Fri 8am–6pm, for inbox emails whose subject contains "' . esc_html( $s['subject_filter'] ) . '".</p>';
     echo '<form method="post" action="' . $post . '" style="display:inline">';
     wp_nonce_field( $connected ? 'wcfh_dhl_disconnect' : 'wcfh_dhl_connect' );
     echo '<input type="hidden" name="action" value="' . ( $connected ? 'wcfh_dhl_disconnect' : 'wcfh_dhl_connect' ) . '">';
