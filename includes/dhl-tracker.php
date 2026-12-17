@@ -57,6 +57,12 @@ function wcfh_dhl_error( $message ) {
     return array( 'found' => false, 'error' => $message );
 }
 
+function wcfh_dhl_http_error( $code, $res ) {
+    $body = wp_strip_all_tags( wp_remote_retrieve_body( $res ) );
+    $body = trim( preg_replace( '/\s+/', ' ', $body ) );
+    return 'DHL returned HTTP ' . $code . ( '' !== $body ? ': ' . mb_substr( $body, 0, 200 ) : '' );
+}
+
 function wcfh_dhl_lookup_unified( $number, $s ) {
     $res = wp_remote_get( 'https://api-eu.dhl.com/track/shipments?trackingNumber=' . rawurlencode( $number ), array(
         'timeout' => 30,
@@ -70,7 +76,7 @@ function wcfh_dhl_lookup_unified( $number, $s ) {
         return array( 'found' => false );
     }
     if ( 200 !== $code ) {
-        return wcfh_dhl_error( 'DHL returned HTTP ' . $code );
+        return wcfh_dhl_error( wcfh_dhl_http_error( $code, $res ) );
     }
     $data     = json_decode( wp_remote_retrieve_body( $res ), true );
     $shipment = $data['shipments'][0] ?? array();
@@ -95,14 +101,14 @@ function wcfh_dhl_lookup_parcel_de( $number, $s ) {
     );
     $res = wp_remote_get( add_query_arg( 'xml', rawurlencode( $xml ), 'https://api-eu.dhl.com/parcel/de/tracking/v0/shipments' ), array(
         'timeout' => 30,
-        'headers' => array( 'DHL-API-Key' => $s['api_key'] ),
+        'headers' => array( 'DHL-API-Key' => $s['api_key'], 'Authorization' => 'Basic ' . base64_encode( $s['appname'] . ':' . $s['app_password'] ) ),
     ) );
     if ( is_wp_error( $res ) ) {
         return wcfh_dhl_error( $res->get_error_message() );
     }
     $code = wp_remote_retrieve_response_code( $res );
     if ( 200 !== $code ) {
-        return wcfh_dhl_error( 'DHL returned HTTP ' . $code );
+        return wcfh_dhl_error( wcfh_dhl_http_error( $code, $res ) );
     }
     $root = simplexml_load_string( wp_remote_retrieve_body( $res ) );
     if ( ! $root ) {
