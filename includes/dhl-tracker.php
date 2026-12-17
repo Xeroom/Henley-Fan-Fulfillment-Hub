@@ -264,12 +264,13 @@ function wcfh_dhl_link_orders( $number, $po ) {
     $orders = wc_get_orders( array(
         'type'       => 'shop_order',
         'status'     => array_keys( wc_get_order_statuses() ),
-        'limit'      => 20,
-        'meta_query' => array( array( 'key' => '_casafan_po_number', 'value' => $po ) ),
+        'limit'      => 50,
+        'meta_query' => array( array( 'key' => '_casafan_po_number', 'value' => $po, 'compare' => 'LIKE' ) ),
     ) );
     $count = 0;
     foreach ( $orders as $order ) {
-        if ( is_a( $order, 'WC_Order_Refund' ) ) {
+        // Stored values look like "Casafan PO 2955", so match the whole number inside the text.
+        if ( is_a( $order, 'WC_Order_Refund' ) || ! preg_match( '/(?<!\d)' . preg_quote( $po, '/' ) . '(?!\d)/', (string) $order->get_meta( '_casafan_po_number' ) ) ) {
             continue;
         }
         if ( (string) $order->get_meta( '_wcfh_dhl_tracking' ) !== $number ) {
