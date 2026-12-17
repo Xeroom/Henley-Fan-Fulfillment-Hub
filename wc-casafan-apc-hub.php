@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.45.2
+ * Version: 2.46.0
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.45.2';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.0';
 }
 
 function wcfh_get_saved_github_token() {
@@ -5856,6 +5856,7 @@ function wcfh_get_fulfillment_statuses() {
     return array(
         'unprocessed' => 'Unprocessed',
         'placed'      => 'Order placed with Casa',
+        'pi_confirmed' => 'PI Order Confirmed',
         'confirmed'   => 'Order confirmed from Casa',
         'backorder'   => 'Back order at Casa',
         'shipped'     => 'Order shipped from Casa',
@@ -5891,6 +5892,7 @@ function wcfh_get_fulfillment_flag_html( $status ) {
     $colors   = array(
         'unprocessed' => array( '#e2e4e7', '#3c434a' ),
         'placed'      => array( '#dbeafe', '#1d4ed8' ),
+        'pi_confirmed' => array( '#e0e7ff', '#3730a3' ),
         'confirmed'   => array( '#cffafe', '#0e7490' ),
         'backorder'   => array( '#fee2e2', '#b91c1c' ),
         'shipped'     => array( '#fef3c7', '#b45309' ),

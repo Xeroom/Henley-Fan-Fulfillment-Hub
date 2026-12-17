@@ -256,10 +256,10 @@ function wcfh_dhl_extract_po( $text ) {
     return preg_match( '/\bPO\s*[:#.\-]?\s*(\d{3,8})\b/i', wp_strip_all_tags( $text ), $m ) ? $m[1] : '';
 }
 
-// Puts the DHL number on the order(s) holding this Casa PO and moves them to "DHL shipped". Returns orders updated.
-function wcfh_dhl_link_orders( $number, $po ) {
+// Orders whose stored PO (e.g. "Casafan PO 2955") contains this exact number.
+function wcfh_dhl_find_orders_by_po( $po ) {
     if ( '' === $po || ! function_exists( 'wc_get_orders' ) ) {
-        return 0;
+        return array();
     }
     $orders = wc_get_orders( array(
         'type'       => 'shop_order',
@@ -267,12 +267,15 @@ function wcfh_dhl_link_orders( $number, $po ) {
         'limit'      => 50,
         'meta_query' => array( array( 'key' => '_casafan_po_number', 'value' => $po, 'compare' => 'LIKE' ) ),
     ) );
+    return array_values( array_filter( $orders, function ( $order ) use ( $po ) {
+        return ! is_a( $order, 'WC_Order_Refund' ) && preg_match( '/(?<!\d)' . preg_quote( $po, '/' ) . '(?!\d)/', (string) $order->get_meta( '_casafan_po_number' ) );
+    } ) );
+}
+
+// Puts the DHL number on the order(s) holding this Casa PO and moves them to "DHL shipped". Returns orders updated.
+function wcfh_dhl_link_orders( $number, $po ) {
     $count = 0;
-    foreach ( $orders as $order ) {
-        // Stored values look like "Casafan PO 2955", so match the whole number inside the text.
-        if ( is_a( $order, 'WC_Order_Refund' ) || ! preg_match( '/(?<!\d)' . preg_quote( $po, '/' ) . '(?!\d)/', (string) $order->get_meta( '_casafan_po_number' ) ) ) {
-            continue;
-        }
+    foreach ( wcfh_dhl_find_orders_by_po( $po ) as $order ) {
         if ( (string) $order->get_meta( '_wcfh_dhl_tracking' ) !== $number ) {
             $order->update_meta_data( '_wcfh_dhl_tracking', $number );
             $order->add_order_note( sprintf( 'Casa shipped via DHL for PO %s. Tracking number %s: %s', $po, $number, wcfh_dhl_track_url( $number ) ) );
@@ -284,10 +287,34 @@ function wcfh_dhl_link_orders( $number, $po ) {
     return $count;
 }
 
+// Records the Casa proforma invoice number on the order(s) for this PO and moves them to "PI Order Confirmed".
+function wcfh_dhl_link_proforma( $po, $proforma ) {
+    $count = 0;
+    foreach ( wcfh_dhl_find_orders_by_po( $po ) as $order ) {
+        if ( (string) $order->get_meta( '_wcfh_casa_proforma' ) !== $proforma ) {
+            $order->update_meta_data( '_wcfh_casa_proforma', $proforma );
+            $order->add_order_note( sprintf( 'Casa confirmed PO %s with proforma invoice %s.', $po, $proforma ) );
+        }
+        wcfh_advance_fulfillment_status( $order, 'pi_confirmed' );
+        $order->save();
+        $count++;
+    }
+    return $count;
+}
+
+function wcfh_dhl_header( $msg, $name ) {
+    foreach ( $msg['payload']['headers'] ?? array() as $h ) {
+        if ( 0 === strcasecmp( $h['name'] ?? '', $name ) ) {
+            return (string) $h['value'];
+        }
+    }
+    return '';
+}
+
 // Returns the number of new tracking emails handled, or a WP_Error.
 function wcfh_dhl_poll_mailbox() {
     $s    = wcfh_dhl_settings();
-    $list = wcfh_dhl_gmail_get( '/messages?maxResults=20&q=' . rawurlencode( 'in:inbox newer_than:30d subject:"' . $s['subject_filter'] . '"' ) );
+    $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( 'in:inbox newer_than:30d (subject:"' . $s['subject_filter'] . '" OR subject:"Proforma Invoice")' ) );
     if ( is_wp_error( $list ) ) {
         return $list;
     }
@@ -302,7 +329,18 @@ function wcfh_dhl_poll_mailbox() {
             return $msg;
         }
         $seen[] = $item['id'];
-        $text   = wcfh_dhl_part_text( $msg['payload'] ?? array() );
+        $text    = wcfh_dhl_part_text( $msg['payload'] ?? array() );
+        $subject = wcfh_dhl_header( $msg, 'Subject' );
+        if ( preg_match( '/Proforma\s+Invoice\s+(?:number\s+)?(\d+)/i', $subject, $pi ) ) {
+            $po = wcfh_dhl_extract_po( $subject . ' ' . $text );
+            if ( '' !== $po ) {
+                $pending        = (array) get_option( 'wcfh_dhl_pending_pi', array() );
+                $pending[ $po ] = $pi[1];
+                update_option( 'wcfh_dhl_pending_pi', $pending, false );
+                $count++;
+            }
+            continue;
+        }
         $number = wcfh_dhl_extract_number( $text );
         if ( $number ) {
             wcfh_dhl_track( $number, 'gmail' );
@@ -338,7 +376,19 @@ function wcfh_dhl_run() {
         }
     }
     update_option( 'wcfh_dhl_tracked', $tracked, false );
-    $summary = $linked . ' order(s) marked DHL shipped.';
+    $pending = (array) get_option( 'wcfh_dhl_pending_pi', array() );
+    $pi_done = 0;
+    foreach ( $pending as $po => $proforma ) {
+        $po = (string) $po;
+        if ( wcfh_dhl_link_proforma( $po, (string) $proforma ) ) {
+            unset( $pending[ $po ] );
+            $pi_done++;
+        } else {
+            $unmatched[] = $po;
+        }
+    }
+    update_option( 'wcfh_dhl_pending_pi', $pending, false );
+    $summary = $linked . ' order(s) marked DHL shipped, ' . $pi_done . ' marked PI Order Confirmed.';
     if ( $unmatched ) {
         $summary .= ' No order with Casafan PO ' . implode( ', ', array_unique( $unmatched ) ) . ' yet.';
     }
