@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.6
+ * Version: 2.46.7
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.6';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.7';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4332,6 +4332,7 @@ function wcfh_render_dashboard_page() {
                                     ?>
                                         <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:10px; margin-bottom:3px;">
                                             📋 DN Sent (<?php echo esc_html( $dn_location['name'] ); ?>)
+                                            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dn_unmark&wcfh_return=hub&order_id=' . (int) $order_id ), 'wcfh_dn_unmark' ) ); ?>" onclick="return confirm('Clear the DN Sent marker on this order?');" title="Clear DN Sent" style="color:#1e7e34;text-decoration:none;margin-left:4px;">✕</a>
                                         </span><br>
                                     <?php endif; ?>
 

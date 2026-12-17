@@ -598,6 +598,24 @@ add_action( 'admin_post_wcfh_dhl_unlink', function () {
     wcfh_dhl_back( 'DHL tracking unlinked from the order.' );
 } );
 
+add_action( 'admin_post_wcfh_dn_unmark', function () {
+    wcfh_dhl_guard( 'wcfh_dn_unmark' );
+    $order = wc_get_order( absint( $_REQUEST['order_id'] ?? 0 ) );
+    if ( $order ) {
+        $order->delete_meta_data( '_wcfh_dn_sent_to' );
+        if ( 'despatch' === (string) $order->get_meta( '_wcfh_fulfillment_status' ) ) {
+            if ( '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
+                $order->update_meta_data( '_wcfh_fulfillment_status', 'dhl_shipped' );
+            } else {
+                $order->delete_meta_data( '_wcfh_fulfillment_status' );
+            }
+        }
+        $order->add_order_note( 'DN Sent marker cleared manually.' );
+        $order->save();
+    }
+    wcfh_dhl_back( 'DN Sent marker cleared.' );
+} );
+
 add_action( 'admin_post_wcfh_dhl_connect', function () {
     wcfh_dhl_guard( 'wcfh_dhl_connect' );
     $s = wcfh_dhl_settings();
