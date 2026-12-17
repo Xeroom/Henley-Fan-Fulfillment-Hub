@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.7
+ * Version: 2.46.9
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.7';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.9';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4314,7 +4314,6 @@ function wcfh_render_dashboard_page() {
                                     <?php $dhl_tracking = (string) $order->get_meta( '_wcfh_dhl_tracking' ); if ( '' !== $dhl_tracking ) : ?>
                                         <span style="display:inline-block; background:#2563eb; color:#fff; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             🚚 DHL shipped: <a href="<?php echo esc_url( wcfh_dhl_track_url( $dhl_tracking ) ); ?>" target="_blank" rel="noopener" style="color:#fff;"><?php echo esc_html( $dhl_tracking ); ?></a>
-                                            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_unlink&wcfh_return=hub&order_id=' . (int) $order_id ), 'wcfh_dhl_unlink' ) ); ?>" onclick="return confirm('Remove this DHL tracking link from the order?');" title="Unlink tracking" style="color:#fff;text-decoration:none;margin-left:4px;">✕</a>
                                         </span><br>
                                     <?php endif; ?>
                                     <?php if ( $sent_po ) : ?>
@@ -5875,6 +5874,18 @@ function wcfh_get_fulfillment_statuses() {
 }
 
 function wcfh_get_order_fulfillment_status( $order ) {
+    $status = wcfh_get_order_base_fulfillment_status( $order );
+    // DHL tracking on the order means at least "DHL shipped", whatever earlier stage is stored.
+    if ( '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
+        $order_of = array_keys( wcfh_get_fulfillment_statuses() );
+        if ( array_search( $status, $order_of, true ) < array_search( 'dhl_shipped', $order_of, true ) ) {
+            return 'dhl_shipped';
+        }
+    }
+    return $status;
+}
+
+function wcfh_get_order_base_fulfillment_status( $order ) {
     $stored = (string) $order->get_meta( '_wcfh_fulfillment_status' );
     if ( isset( wcfh_get_fulfillment_statuses()[ $stored ] ) ) {
         return $stored;
