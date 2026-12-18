@@ -404,6 +404,7 @@ function wcfh_dhl_poll_mailbox() {
     }
     $seen  = (array) get_option( 'wcfh_dhl_seen_msgs2', array() );
     $count = 0;
+    $GLOBALS['wcfh_dhl_found'] = array();
     foreach ( $list['messages'] ?? array() as $item ) {
         if ( in_array( $item['id'], $seen, true ) ) {
             continue;
@@ -428,6 +429,7 @@ function wcfh_dhl_poll_mailbox() {
                 $pending        = (array) get_option( 'wcfh_dhl_pending_pi', array() );
                 $pending[ $po ] = $pi[1];
                 update_option( 'wcfh_dhl_pending_pi', $pending, false );
+                $GLOBALS['wcfh_dhl_found'][] = array( 'Proforma ' . $pi[1], $po );
                 $count++;
             }
             continue;
@@ -448,6 +450,7 @@ function wcfh_dhl_poll_mailbox() {
                 $pending        = (array) get_option( 'wcfh_dhl_pending_inv', array() );
                 $pending[ $po ] = $inv[1];
                 update_option( 'wcfh_dhl_pending_inv', $pending, false );
+                $GLOBALS['wcfh_dhl_found'][] = array( 'Invoice ' . $inv[1], $po );
                 $count++;
             } else {
                 $nopo   = (array) get_option( 'wcfh_dhl_inv_nopo', array() );
@@ -468,6 +471,7 @@ function wcfh_dhl_poll_mailbox() {
                 update_option( 'wcfh_dhl_tracked', $tracked, false );
             }
             if ( ! $already ) {
+                $GLOBALS['wcfh_dhl_found'][] = array( 'Tracking ' . $number, $po );
                 $count++;
             }
         }
@@ -480,6 +484,7 @@ function wcfh_dhl_poll_mailbox() {
 function wcfh_dhl_run() {
     $result = get_option( 'wcfh_dhl_refresh_token' ) ? wcfh_dhl_poll_mailbox() : 0;
     $linked    = 0;
+    $details   = array();
     $unmatched = array();
     $tracked   = (array) get_option( 'wcfh_dhl_tracked', array() );
     foreach ( $tracked as $number => $row ) {
@@ -530,6 +535,18 @@ function wcfh_dhl_run() {
         $summary .= ' No order with Casafan PO ' . implode( ', ', $unmatched ) . ' yet.';
     }
     update_option( 'wcfh_dhl_reported', array_slice( array_values( array_unique( array_merge( $reported, $nopo, $unmatched ) ) ), -200 ), false );
+    foreach ( (array) ( $GLOBALS['wcfh_dhl_found'] ?? array() ) as $found ) {
+        $order_nos = array();
+        if ( '' !== $found[1] ) {
+            foreach ( wcfh_dhl_find_orders_by_po( $found[1] ) as $o ) {
+                $order_nos[] = '#' . $o->get_order_number();
+            }
+        }
+        $details[] = $found[0] . ' (PO ' . ( '' !== $found[1] ? $found[1] : 'not found' ) . ') -> ' . ( $order_nos ? 'order ' . implode( ', ', $order_nos ) : 'no matching order' );
+    }
+    if ( ! empty( $details ) ) {
+        $summary .= ' Found: ' . implode( '; ', $details ) . '.';
+    }
     update_option( 'wcfh_dhl_last_summary', $summary, false );
     foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $number => $row ) {
         $age = time() - (int) ( $row['added'] ?? 0 );
@@ -553,6 +570,141 @@ add_action( 'wcfh_dhl_cron', function () {
     if ( $day <= 5 && $hour >= 8 && $hour < 18 ) {
         wcfh_dhl_run();
     }
+} );
+
+// ---- DHL notification emails (delivery day) ----
+
+// Reads a delivery date (Y-m-d) from a DHL notification; '' if none, 'delivered' if already delivered.
+function wcfh_dhl_notification_date( $subject, $text, $sent_ts ) {
+    $text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $subject . ' . ' . $text ) ) ) );
+    if ( preg_match( '/\b(?:has been|was) delivered\b/i', $text ) ) {
+        return 'delivered';
+    }
+    if ( preg_match( '/\btoday\b/i', $subject ) || preg_match( '/deliver\w*[^.]{0,40}\btoday\b|\btoday\b[^.]{0,40}deliver/i', $text ) ) {
+        return wp_date( 'Y-m-d', $sent_ts );
+    }
+    // Forwarded emails carry their own "Date:" header, so prefer the date after "delivery on".
+    if ( preg_match( '/delivery\s+on\s+(.{0,40})/i', $text, $on ) ) {
+        $text = $on[1];
+    }
+    $months = 'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?';
+    if ( preg_match( '/\b(\d{1,2})(?:st|nd|rd|th)?\s+(' . $months . ')\b(?:,?\s+(\d{4}))?/i', $text, $m ) ) {
+        $year = ! empty( $m[3] ) ? $m[3] : wp_date( 'Y', $sent_ts );
+        $ts   = strtotime( $m[1] . ' ' . $m[2] . ' ' . $year );
+        return $ts ? wp_date( 'Y-m-d', $ts ) : '';
+    }
+    if ( preg_match( '/\b(' . $months . ')\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/i', $text, $m ) ) {
+        $year = ! empty( $m[3] ) ? $m[3] : wp_date( 'Y', $sent_ts );
+        $ts   = strtotime( $m[2] . ' ' . $m[1] . ' ' . $year );
+        return $ts ? wp_date( 'Y-m-d', $ts ) : '';
+    }
+    if ( preg_match( '/\b(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})\b/', $text, $m ) ) {
+        return sprintf( '%04d-%02d-%02d', $m[3], $m[2], $m[1] );
+    }
+    return '';
+}
+
+// ['today'|'later', label] for an order with a DHL delivery date today or in the future; null otherwise.
+function wcfh_dhl_delivery_tag( $order ) {
+    $date = (string) $order->get_meta( '_wcfh_dhl_delivery_date' );
+    if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) || 'completed' === $order->get_status() ) {
+        return null;
+    }
+    $today = wp_date( 'Y-m-d' );
+    if ( $date < $today ) {
+        return null;
+    }
+    if ( $date === $today ) {
+        return array( 'today', 'Delivery today' );
+    }
+    return array( 'later', 'Delivery on ' . wp_date( 'l jS', strtotime( $date . ' 12:00:00' ) ) );
+}
+
+// Reads DHL's own notification emails and records the delivery day on the matching order. Returns a summary or WP_Error.
+function wcfh_dhl_poll_notifications() {
+    $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")' ) );
+    if ( is_wp_error( $list ) ) {
+        return $list;
+    }
+    $seen    = (array) get_option( 'wcfh_dhl_seen_notif', array() );
+    $lines   = array();
+    $checked = 0;
+    foreach ( $list['messages'] ?? array() as $item ) {
+        if ( in_array( $item['id'], $seen, true ) ) {
+            continue;
+        }
+        $msg = wcfh_dhl_gmail_get( '/messages/' . rawurlencode( $item['id'] ) . '?format=full' );
+        if ( is_wp_error( $msg ) ) {
+            update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
+            return $msg;
+        }
+        $seen[] = $item['id'];
+        $checked++;
+        $subject = wcfh_dhl_header( $msg, 'Subject' );
+        $text    = wcfh_dhl_part_text( $msg['payload'] ?? array() );
+        $number  = preg_match( '/Waybill\s*(?:No\.?|number)?\s*:?\s*(\d{8,20})/i', wp_strip_all_tags( $text ), $wb ) ? $wb[1] : wcfh_dhl_extract_number( $subject . ' ' . $text );
+        if ( '' === $number ) {
+            continue;
+        }
+        $sent = ! empty( $msg['internalDate'] ) ? (int) ( $msg['internalDate'] / 1000 ) : time();
+        $date = wcfh_dhl_notification_date( $subject, $text, $sent );
+        if ( '' === $date ) {
+            $lines[] = $number . ' (no delivery date in email)';
+            continue;
+        }
+        $orders = wc_get_orders( array(
+            'type'       => 'shop_order',
+            'status'     => array_keys( wc_get_order_statuses() ),
+            'limit'      => 20,
+            'meta_query' => array( array( 'key' => '_wcfh_dhl_tracking', 'value' => $number, 'compare' => 'LIKE' ) ),
+        ) );
+        $orders = array_values( array_filter( $orders, function ( $o ) {
+            return ! is_a( $o, 'WC_Order_Refund' );
+        } ) );
+        if ( ! $orders ) {
+            $lines[] = $number . ' -> no matching order';
+            continue;
+        }
+        foreach ( $orders as $order ) {
+            $order->update_meta_data( '_wcfh_dhl_delivery_date', 'delivered' === $date ? '' : $date );
+            $order->save();
+            $label = 'delivered' === $date ? 'delivered' : ( wcfh_dhl_delivery_tag( $order )[1] ?? wp_date( 'D jS M', strtotime( $date . ' 12:00:00' ) ) );
+            $lines[] = $number . ' -> order #' . $order->get_order_number() . ': ' . $label;
+        }
+    }
+    update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
+    return 'Checked DHL notification emails: ' . $checked . ' new.' . ( $lines ? ' ' . implode( '; ', $lines ) . '.' : '' );
+}
+
+// Next 07:00 or 09:30 (site time).
+function wcfh_dhl_next_notif_time() {
+    $now = time();
+    foreach ( array( '07:00', '09:30' ) as $at ) {
+        $ts = ( new DateTime( wp_date( 'Y-m-d' ) . ' ' . $at, wp_timezone() ) )->getTimestamp();
+        if ( $ts > $now ) {
+            return $ts;
+        }
+    }
+    return ( new DateTime( 'tomorrow 07:00', wp_timezone() ) )->getTimestamp();
+}
+
+add_action( 'admin_init', function () {
+    if ( ! wp_next_scheduled( 'wcfh_dhl_notif_cron' ) ) {
+        wp_schedule_single_event( wcfh_dhl_next_notif_time(), 'wcfh_dhl_notif_cron' );
+    }
+} );
+add_action( 'wcfh_dhl_notif_cron', function () {
+    if ( get_option( 'wcfh_dhl_refresh_token' ) ) {
+        $result = wcfh_dhl_poll_notifications();
+        update_option( 'wcfh_dhl_last_notif_summary', is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result, false );
+    }
+    wp_schedule_single_event( wcfh_dhl_next_notif_time(), 'wcfh_dhl_notif_cron' );
+} );
+
+add_action( 'admin_post_wcfh_dhl_notif_now', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_notif_now' );
+    $result = wcfh_dhl_poll_notifications();
+    wcfh_dhl_back( is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result );
 } );
 
 // ---- Admin actions ----
