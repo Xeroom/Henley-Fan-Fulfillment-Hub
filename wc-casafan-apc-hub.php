@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.11
+ * Version: 2.46.13
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.11';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.13';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3802,6 +3802,11 @@ function wcfh_render_dashboard_page() {
             $pinned_orders[ $manual_id ] = $manual_order;
         }
     }
+    // Keep the ticked selection across every step (labels, manifest, delivery notes, completion).
+    $selected_ids = $just_booked_ids;
+    if ( isset( $_POST['wcfh_action'], $_POST['order_ids'] ) ) {
+        $selected_ids = array_values( array_unique( array_merge( $selected_ids, array_filter( array_map( 'absint', (array) $_POST['order_ids'] ) ) ) ) );
+    }
     $others = array();
     foreach ( $orders as $o ) {
         if ( is_object( $o ) && ! isset( $pinned_orders[ $o->get_id() ] ) ) {
@@ -4241,7 +4246,7 @@ function wcfh_render_dashboard_page() {
                                 data-label-date="<?php echo esc_attr( $label_date_ts ? wp_date( 'Y-m-d', $label_date_ts ) : '' ); ?>"
                                 data-fulfillment-status="<?php echo esc_attr( $fulfillment_status ); ?>">
                                 <th scope="row" class="check-column">
-                                    <input type="checkbox" name="order_ids[]" value="<?php echo esc_attr( $order_id ); ?>" <?php checked( in_array( (int) $order_id, $just_booked_ids, true ) ); ?>>
+                                    <input type="checkbox" name="order_ids[]" value="<?php echo esc_attr( $order_id ); ?>" <?php checked( in_array( (int) $order_id, $selected_ids, true ) ); ?>>
                                 </th>
                                 <td>
                                     <a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>" target="_blank">
@@ -4823,6 +4828,17 @@ function wcfh_render_dashboard_page() {
                         shown.querySelector('span').textContent = activeField.value;
                         shown.style.display = activeField.value !== '' ? '' : 'none';
                     }
+                }
+                if (activeField && activeBtn) {
+                    const noteBody = new URLSearchParams();
+                    noteBody.append('action', 'wcfh_save_dn_note');
+                    noteBody.append('nonce', shipDraftNonce);
+                    noteBody.append('order_id', activeField.name.replace(/\D/g, ''));
+                    noteBody.append('note', activeField.value);
+                    fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, { method: 'POST', credentials: 'same-origin', body: noteBody })
+                        .then(function(res) { return res.json(); })
+                        .then(function(data) { if (!data || !data.success) { alert('The note could not be saved to the order.'); } })
+                        .catch(function() { alert('The note could not be saved to the order.'); });
                 }
                 close();
             });
@@ -5598,6 +5614,20 @@ function wcfh_ajax_save_ship_draft() {
         $clean['weight'] = max( 0, round( (float) ( $raw['weight'] ?? 0 ), 1 ) );
     }
     $order->update_meta_data( '_wcfh_ship_draft', wp_json_encode( $clean ) );
+    $order->save();
+    wp_send_json_success();
+}
+
+add_action( 'wp_ajax_wcfh_save_dn_note', 'wcfh_ajax_save_dn_note' );
+function wcfh_ajax_save_dn_note() {
+    if ( ! current_user_can( 'manage_woocommerce' ) || ! check_ajax_referer( 'wcfh_save_ship_draft', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
+    }
+    $order = wc_get_order( isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0 );
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
+    }
+    $order->update_meta_data( '_wcfh_dn_customer_note', trim( sanitize_textarea_field( wp_unslash( isset( $_POST['note'] ) ? (string) $_POST['note'] : '' ) ) ) );
     $order->save();
     wp_send_json_success();
 }
