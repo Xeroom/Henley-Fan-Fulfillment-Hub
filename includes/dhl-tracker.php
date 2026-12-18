@@ -410,6 +410,7 @@ function wcfh_dhl_poll_mailbox() {
         }
         $msg = wcfh_dhl_gmail_get( '/messages/' . rawurlencode( $item['id'] ) . '?format=full' );
         if ( is_wp_error( $msg ) ) {
+            update_option( 'wcfh_dhl_seen_msgs2', array_slice( $seen, -200 ), false );
             return $msg;
         }
         $seen[] = $item['id'];
@@ -457,6 +458,7 @@ function wcfh_dhl_poll_mailbox() {
         }
         $number = wcfh_dhl_extract_number( $text );
         if ( $number ) {
+            $already = isset( ( (array) get_option( 'wcfh_dhl_tracked', array() ) )[ $number ] );
             wcfh_dhl_track( $number, 'gmail' );
             $po = wcfh_dhl_extract_po( $text );
             if ( '' !== $po ) {
@@ -465,7 +467,9 @@ function wcfh_dhl_poll_mailbox() {
                 $tracked[ $number ]['linked'] = false;
                 update_option( 'wcfh_dhl_tracked', $tracked, false );
             }
-            $count++;
+            if ( ! $already ) {
+                $count++;
+            }
         }
     }
     update_option( 'wcfh_dhl_seen_msgs2', array_slice( $seen, -200 ), false );
@@ -515,13 +519,17 @@ function wcfh_dhl_run() {
     }
     update_option( 'wcfh_dhl_pending_inv', $pending, false );
     $summary = $linked . ' order(s) marked DHL shipped, ' . $pi_done . ' marked PI Order Confirmed, ' . $inv_done . ' Casa invoice(s) saved.';
-    $nopo = (array) get_option( 'wcfh_dhl_inv_nopo', array() );
+    // Only mention problems once; anything already reported on an earlier check is not repeated.
+    $reported = (array) get_option( 'wcfh_dhl_reported', array() );
+    $nopo     = array_diff( (array) get_option( 'wcfh_dhl_inv_nopo', array() ), $reported );
     if ( $nopo ) {
         $summary .= ' No PO found in Casa invoice(s) ' . implode( ', ', $nopo ) . '.';
     }
+    $unmatched = array_diff( array_unique( $unmatched ), $reported );
     if ( $unmatched ) {
-        $summary .= ' No order with Casafan PO ' . implode( ', ', array_unique( $unmatched ) ) . ' yet.';
+        $summary .= ' No order with Casafan PO ' . implode( ', ', $unmatched ) . ' yet.';
     }
+    update_option( 'wcfh_dhl_reported', array_slice( array_values( array_unique( array_merge( $reported, $nopo, $unmatched ) ) ), -200 ), false );
     update_option( 'wcfh_dhl_last_summary', $summary, false );
     foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $number => $row ) {
         $age = time() - (int) ( $row['added'] ?? 0 );
