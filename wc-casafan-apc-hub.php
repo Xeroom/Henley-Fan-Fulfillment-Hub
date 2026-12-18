@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.18
+ * Version: 2.46.21
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.18';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.21';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2851,7 +2851,7 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
             }
             $y -= 14;
             $rect( 40, $y - 26, 515, 26, '1 0.965 0.85', $gold, 1.5 );
-            $text( 'PARTIAL SHIPMENT: Remaining order items will follow separately.', 297.5, $y - 17, 10.5, true, '0.45 0.30 0', 'c' );
+            $text( 'PARTIAL SHIPMENT ONLY - Other items have already been sent or are on back order', 297.5, $y - 17, 10, true, '0.45 0.30 0', 'c' );
             $y -= 26;
         }
 
@@ -3959,6 +3959,7 @@ function wcfh_render_dashboard_page() {
                             <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_run_now&wcfh_return=hub' ), 'wcfh_dhl_run_now' ) ); ?>">🚚 Check Casa Emails Now</a>
                             <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_notif_now&wcfh_return=hub' ), 'wcfh_dhl_notif_now' ) ); ?>">📬 Check DHL Notification emails</a>
                             <span class="description" style="margin-left:8px;">ℹ️ Casa emails are checked automatically every hour, Mon–Fri 8am–6pm. DHL notification emails are checked at 7:00am and 9:30am daily.</span>
+                            <?php echo wcfh_dhl_history_html(); ?>
                         <?php endif; ?>
                     </div>
                 </div>
