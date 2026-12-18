@@ -568,7 +568,10 @@ add_action( 'wcfh_dhl_cron', function () {
     $day  = (int) wp_date( 'N' );
     $hour = (int) wp_date( 'G' );
     if ( $day <= 5 && $hour >= 8 && $hour < 18 ) {
-        wcfh_dhl_run();
+        $result = wcfh_dhl_run();
+        if ( is_wp_error( $result ) || (int) $result > 0 ) {
+            wcfh_dhl_log_history( 'Casa emails, hourly', is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : 'New tracking emails found: ' . (int) $result . '. ' . get_option( 'wcfh_dhl_last_summary', '' ) );
+        }
     }
 } );
 
@@ -676,6 +679,31 @@ function wcfh_dhl_poll_notifications() {
     return 'Checked DHL notification emails: ' . $checked . ' new.' . ( $lines ? ' ' . implode( '; ', $lines ) . '.' : '' );
 }
 
+// Keeps a log of email checks for the last 3 days, shown under the check buttons on the hub.
+function wcfh_dhl_log_history( $type, $message ) {
+    $cutoff  = time() - 3 * DAY_IN_SECONDS;
+    $history = array_filter( (array) get_option( 'wcfh_dhl_history', array() ), function ( $row ) use ( $cutoff ) {
+        return (int) ( $row['t'] ?? 0 ) >= $cutoff;
+    } );
+    $history[] = array( 't' => time(), 'type' => $type, 'msg' => mb_substr( wp_strip_all_tags( (string) $message ), 0, 600 ) );
+    update_option( 'wcfh_dhl_history', array_slice( array_values( $history ), -100 ), false );
+}
+
+function wcfh_dhl_history_html() {
+    $cutoff  = time() - 3 * DAY_IN_SECONDS;
+    $history = array_reverse( array_filter( (array) get_option( 'wcfh_dhl_history', array() ), function ( $row ) use ( $cutoff ) {
+        return (int) ( $row['t'] ?? 0 ) >= $cutoff;
+    } ) );
+    if ( ! $history ) {
+        return '<p class="description" style="margin:8px 0 0;">No email checks recorded in the last 3 days.</p>';
+    }
+    $html = '<div style="margin-top:8px;max-height:160px;overflow:auto;border:1px solid #dcdcde;background:#fff;padding:6px 10px;font-size:12px;"><strong>Email check history (last 3 days)</strong><ul style="margin:4px 0 0;">';
+    foreach ( $history as $row ) {
+        $html .= '<li style="margin:2px 0;"><span style="color:#50575e;">' . esc_html( wp_date( 'D j M, H:i', (int) $row['t'] ) ) . '</span> <em>(' . esc_html( $row['type'] ) . ')</em> ' . esc_html( $row['msg'] ) . '</li>';
+    }
+    return $html . '</ul></div>';
+}
+
 // Next 07:00 or 09:30 (site time).
 function wcfh_dhl_next_notif_time() {
     $now = time();
@@ -696,7 +724,7 @@ add_action( 'admin_init', function () {
 add_action( 'wcfh_dhl_notif_cron', function () {
     if ( get_option( 'wcfh_dhl_refresh_token' ) ) {
         $result = wcfh_dhl_poll_notifications();
-        update_option( 'wcfh_dhl_last_notif_summary', is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result, false );
+        wcfh_dhl_log_history( 'DHL notifications, scheduled', is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result );
     }
     wp_schedule_single_event( wcfh_dhl_next_notif_time(), 'wcfh_dhl_notif_cron' );
 } );
@@ -704,7 +732,9 @@ add_action( 'wcfh_dhl_notif_cron', function () {
 add_action( 'admin_post_wcfh_dhl_notif_now', function () {
     wcfh_dhl_guard( 'wcfh_dhl_notif_now' );
     $result = wcfh_dhl_poll_notifications();
-    wcfh_dhl_back( is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result );
+    $text   = is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result;
+    wcfh_dhl_log_history( 'DHL notifications, button', $text );
+    wcfh_dhl_back( $text );
 } );
 
 // ---- Admin actions ----
@@ -744,7 +774,9 @@ add_action( 'admin_post_wcfh_dhl_lookup', function () {
 add_action( 'admin_post_wcfh_dhl_run_now', function () {
     wcfh_dhl_guard( 'wcfh_dhl_run_now' );
     $result = wcfh_dhl_run();
-    wcfh_dhl_back( is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : 'Checked. New tracking emails found: ' . (int) $result . '. ' . get_option( 'wcfh_dhl_last_summary', '' ) );
+    $text   = is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : 'Checked. New tracking emails found: ' . (int) $result . '. ' . get_option( 'wcfh_dhl_last_summary', '' );
+    wcfh_dhl_log_history( 'Casa emails, button', $text );
+    wcfh_dhl_back( $text );
 } );
 
 add_action( 'admin_post_wcfh_dhl_unlink', function () {
