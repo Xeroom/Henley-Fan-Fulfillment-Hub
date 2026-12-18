@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.17
+ * Version: 2.46.18
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.17';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.18';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3482,11 +3482,11 @@ function wcfh_email_uploaded_apc_manifest( $location_key ) {
 }
 
 function wcfh_get_manual_pinned_ids() {
-    $manual = get_user_meta( get_current_user_id(), 'wcfh_pinned_manual', true );
+    $manual = get_option( 'wcfh_pinned_manual', array() );
     return ( is_array( $manual ) && ( $manual['date'] ?? '' ) === current_time( 'Y-m-d' ) ) ? array_map( 'absint', (array) ( $manual['ids'] ?? array() ) ) : array();
 }
 
-// Adds orders (by ID or order number, comma separated) to today's pinned list for the current user.
+// Adds orders (by ID or order number, comma separated) to today's pinned list for all users.
 add_action( 'admin_init', 'wcfh_maybe_pin_add' );
 function wcfh_maybe_pin_add() {
     if ( ! isset( $_GET['page'], $_GET['wcfh_pin_add'] ) || sanitize_key( wp_unslash( $_GET['page'] ) ) !== 'wc-casafan-apc-hub' ) {
@@ -3508,12 +3508,12 @@ function wcfh_maybe_pin_add() {
             $ids[] = $order->get_id();
         }
     }
-    update_user_meta( get_current_user_id(), 'wcfh_pinned_manual', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( array_unique( $ids ) ) ) );
+    update_option( 'wcfh_pinned_manual', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( array_unique( $ids ) ) ), false );
     wp_safe_redirect( remove_query_arg( array( 'wcfh_pin_add', '_wpnonce' ) ) );
     exit;
 }
 
-// Ticking an order adds it to today's pinned list for the current user (so it stays at the top after reloads).
+// Ticking an order adds it to today's pinned list for all users (so it stays at the top after reloads).
 add_action( 'wp_ajax_wcfh_pin_order', 'wcfh_ajax_pin_order' );
 function wcfh_ajax_pin_order() {
     if ( ! current_user_can( 'manage_woocommerce' ) || ! check_ajax_referer( 'wcfh_pin_order', 'nonce', false ) ) {
@@ -3526,18 +3526,18 @@ function wcfh_ajax_pin_order() {
     }
     $ids   = wcfh_get_manual_pinned_ids();
     $ids[] = $order_id;
-    update_user_meta( get_current_user_id(), 'wcfh_pinned_manual', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( array_unique( $ids ) ) ) );
+    update_option( 'wcfh_pinned_manual', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( array_unique( $ids ) ) ), false );
     wcfh_set_pinned_hidden_ids( array_diff( wcfh_get_pinned_hidden_ids(), array( $order_id ) ) );
     wp_send_json_success();
 }
 
 function wcfh_get_pinned_hidden_ids() {
-    $cleared = get_user_meta( get_current_user_id(), 'wcfh_pinned_cleared', true );
+    $cleared = get_option( 'wcfh_pinned_cleared', array() );
     return ( is_array( $cleared ) && ( $cleared['date'] ?? '' ) === current_time( 'Y-m-d' ) ) ? array_map( 'absint', (array) ( $cleared['ids'] ?? array() ) ) : array();
 }
 
 function wcfh_set_pinned_hidden_ids( $ids ) {
-    update_user_meta( get_current_user_id(), 'wcfh_pinned_cleared', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( array_unique( array_map( 'absint', $ids ) ) ) ) );
+    update_option( 'wcfh_pinned_cleared', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( array_unique( array_map( 'absint', $ids ) ) ) ), false );
 }
 
 // Removes the given orders from today's pinned list (manual pins and auto-pinned "labelled today" orders).
@@ -3551,12 +3551,12 @@ function wcfh_ajax_unpin_orders() {
         wp_send_json_error( array( 'message' => 'No orders.' ), 400 );
     }
     $manual = array_diff( wcfh_get_manual_pinned_ids(), $remove );
-    update_user_meta( get_current_user_id(), 'wcfh_pinned_manual', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( $manual ) ) );
+    update_option( 'wcfh_pinned_manual', array( 'date' => current_time( 'Y-m-d' ), 'ids' => array_values( $manual ) ), false );
     wcfh_set_pinned_hidden_ids( array_merge( wcfh_get_pinned_hidden_ids(), $remove ) );
     wp_send_json_success();
 }
 
-// Clears the pinned "labelled today" list for the current user; orders labelled afterwards pin again.
+// Clears the pinned "labelled today" list for all users; orders labelled afterwards pin again.
 add_action( 'admin_init', 'wcfh_maybe_clear_pinned' );
 function wcfh_maybe_clear_pinned() {
     if ( ! isset( $_GET['page'], $_GET['wcfh_clear_pinned'] ) || sanitize_key( wp_unslash( $_GET['page'] ) ) !== 'wc-casafan-apc-hub' ) {
@@ -3572,8 +3572,8 @@ function wcfh_maybe_clear_pinned() {
             $ids[] = $o->get_id();
         }
     }
-    delete_user_meta( get_current_user_id(), 'wcfh_pinned_manual' );
-    update_user_meta( get_current_user_id(), 'wcfh_pinned_cleared', array( 'date' => current_time( 'Y-m-d' ), 'ids' => $ids ) );
+    delete_option( 'wcfh_pinned_manual' );
+    update_option( 'wcfh_pinned_cleared', array( 'date' => current_time( 'Y-m-d' ), 'ids' => $ids ), false );
     wp_safe_redirect( remove_query_arg( array( 'wcfh_clear_pinned', '_wpnonce' ) ) );
     exit;
 }
@@ -3795,7 +3795,7 @@ function wcfh_render_dashboard_page() {
     $search_match_ids = $server_search !== '' ? array_map( function( $o ) { return $o->get_id(); }, array_filter( $orders, 'is_object' ) ) : array();
     // Orders labelled today are pinned to the top of every view/search and highlighted.
     $pinned_orders = array();
-    $cleared       = get_user_meta( get_current_user_id(), 'wcfh_pinned_cleared', true );
+    $cleared       = get_option( 'wcfh_pinned_cleared', array() );
     $cleared_ids   = ( is_array( $cleared ) && ( $cleared['date'] ?? '' ) === current_time( 'Y-m-d' ) ) ? array_map( 'absint', (array) ( $cleared['ids'] ?? array() ) ) : array();
     foreach ( wcfh_get_todays_labeled_orders( '' ) as $pin_order ) {
         if ( is_object( $pin_order ) && ! is_a( $pin_order, 'WC_Order_Refund' ) && ! in_array( $pin_order->get_id(), $cleared_ids, true ) ) {
