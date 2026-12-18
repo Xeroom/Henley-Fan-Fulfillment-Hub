@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.13
+ * Version: 2.46.17
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.13';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.17';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2803,25 +2803,13 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
         }
         $y -= $banner_height + 14;
 
-        if ( ! empty( $note['customer_note'] ) ) {
-            $note_lines  = $wrap( $note['customer_note'], 95 );
-            $note_height = 24 + count( $note_lines ) * 12;
-            $rect( 40, $y - $note_height, 515, $note_height, '1 0.965 0.85', $gold, 1 );
-            $text( 'NOTE TO CUSTOMER:', 50, $y - 16, 10, true, $green );
-            $line_y = $y - 30;
-            foreach ( $note_lines as $note_line ) {
-                $text( $note_line, 50, $line_y, 9.5 );
-                $line_y -= 12;
-            }
-            $y -= $note_height + 14;
-        }
-
         // Picking table
         $table_header();
         foreach ( $note['items'] as $item ) {
             $description_lines = $wrap( $item['description'], 52 );
             $sku_lines         = $wrap( $item['sku'], 20 );
-            $row_lines         = max( 1, count( $description_lines ), count( $sku_lines ) );
+            $item_note_lines   = ! empty( $item['note'] ) ? $wrap( 'NOTE: ' . $item['note'], 52 ) : array();
+            $row_lines         = max( 1, count( $description_lines ) + count( $item_note_lines ), count( $sku_lines ) );
             $row_height        = max( 24, $row_lines * 12 + 10 );
             if ( $y - $row_height < 130 ) {
                 $new_page( $order_number, $note['date'] );
@@ -2847,6 +2835,9 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
                 if ( $struck ) {
                     $rule( 286, $y - 12 - $index * 12, 286 + wcfh_pdf_text_width( $description_line, 9, false ), $y - 12 - $index * 12, $ink, 0.8 );
                 }
+            }
+            foreach ( $item_note_lines as $index => $item_note_line ) {
+                $text( $item_note_line, 286, $y - 15 - ( count( $description_lines ) + $index ) * 12, 9, true, '0.45 0.30 0' );
             }
             if ( $struck ) {
                 $text( 'NOT DELIVERED', 100 + 2, $y - $row_height + 4, 5.5, true, $ink );
@@ -2919,6 +2910,12 @@ function wcfh_build_delivery_notes_pdf( $delivery_notes ) {
     return $pdf;
 }
 
+// Treats a placeholder such as "County (optional)" as a missing county.
+function wcfh_clean_county( $value ) {
+    $value = trim( (string) $value );
+    return preg_match( '/^county(\s*\(optional\))?$/i', $value ) ? '' : $value;
+}
+
 function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instructions, $posted_po, $posted_xero, $target, $send_email, $posted_customer_notes = array(), $auto_complete = false ) {
     if ( ! in_array( $target, array( 'loc1', 'loc2' ), true ) ) {
         return new WP_Error( 'wcfh_invalid_delivery_note_target', 'Select a valid APC despatch destination.' );
@@ -2953,12 +2950,22 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
             }
             $product = $item->get_product();
             $sku = $product && $product->get_sku() ? (string) $product->get_sku() : 'NO-SKU';
+            $item_note = (string) $item->get_meta( '_wcfh_dn_item_note' );
+            if ( isset( $_POST['dn_item_note'][ $order_id ][ $item_id ] ) ) {
+                $posted_note = trim( sanitize_textarea_field( wp_unslash( $_POST['dn_item_note'][ $order_id ][ $item_id ] ) ) );
+                if ( $posted_note !== $item_note ) {
+                    $item_note = $posted_note;
+                    $item->update_meta_data( '_wcfh_dn_item_note', $item_note );
+                    $item->save();
+                }
+            }
             // Lines (or part-quantities) not going out stay on the note, struck through.
             if ( $include ) {
                 $items[] = array(
                     'quantity'    => $quantity,
                     'sku'          => $sku,
                     'description' => (string) $item->get_name(),
+                    'note'         => $item_note,
                     'struck'       => false,
                 );
             }
@@ -3001,7 +3008,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
             $get_address_value( 'company' ),
             $get_address_value( 'address_1' ),
             $get_address_value( 'address_2' ),
-            trim( $get_address_value( 'city' ) . ( $get_address_value( 'state' ) !== '' ? ', ' . $get_address_value( 'state' ) : '' ) ),
+            trim( $get_address_value( 'city' ) . ( wcfh_clean_county( $get_address_value( 'state' ) ) !== '' ? ', ' . wcfh_clean_county( $get_address_value( 'state' ) ) : '' ) ),
             trim( $get_address_value( 'postcode' ) . ( $country !== '' && ! $is_uk ? ', ' . $country : '' ) ),
         ) );
         $phone = method_exists( $order, 'get_shipping_phone' ) ? (string) $order->get_shipping_phone() : '';
@@ -3932,6 +3939,8 @@ function wcfh_render_dashboard_page() {
                 .wcfh-today-labelled.wcfh-st-done.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-st-done.wcfh-today-alt > td { background:#c8e8d2 !important; }
                 .wcfh-today-labelled.wcfh-st-done > th.check-column { box-shadow:inset 4px 0 0 #1e8e3e; }
                 .wcfh-order-row.wcfh-st-dhl > th, .wcfh-order-row.wcfh-st-dhl > td { background:#dbeafe !important; }
+                .wcfh-order-row.wcfh-st-today > th, .wcfh-order-row.wcfh-st-today > td, .wcfh-today-labelled.wcfh-st-today > th, .wcfh-today-labelled.wcfh-st-today > td { background:#e9d5ff !important; }
+                .wcfh-order-row.wcfh-st-today > th.check-column { box-shadow:inset 4px 0 0 #7e22ce; }
                 .wcfh-order-row.wcfh-st-dhl > th.check-column { box-shadow:inset 4px 0 0 #2563eb; }
                 .wcfh-unpin-row { display:none !important; margin-top:4px !important; }
                 .wcfh-today-labelled .wcfh-unpin-row { display:inline-block !important; }
@@ -3948,7 +3957,8 @@ function wcfh_render_dashboard_page() {
                         </button>
                         <?php if ( get_option( 'wcfh_dhl_refresh_token' ) ) : ?>
                             <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_run_now&wcfh_return=hub' ), 'wcfh_dhl_run_now' ) ); ?>">🚚 Check Casa Emails Now</a>
-                            <span class="description" style="margin-left:8px;">ℹ️ Casa emails are checked automatically every hour, Mon–Fri 8am–6pm.</span>
+                            <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_notif_now&wcfh_return=hub' ), 'wcfh_dhl_notif_now' ) ); ?>">📬 Check DHL Notification emails</a>
+                            <span class="description" style="margin-left:8px;">ℹ️ Casa emails are checked automatically every hour, Mon–Fri 8am–6pm. DHL notification emails are checked at 7:00am and 9:30am daily.</span>
                         <?php endif; ?>
                     </div>
                 </div>
@@ -4166,10 +4176,8 @@ function wcfh_render_dashboard_page() {
                                 $saved_instr     = $order->get_meta( '_apc_delivery_instructions' );
                                 $default_instr   = $saved_instr !== '' ? $saved_instr : wcfh_build_delivery_instructions( $order );
 
-                                $saved_dn_note = (string) $order->get_meta( '_wcfh_dn_customer_note' );
                                 $ship_draft    = json_decode( (string) $order->get_meta( '_wcfh_ship_draft' ), true );
                                 $ship_draft    = is_array( $ship_draft ) ? $ship_draft : array();
-                                $note_btn_html = '<button type="button" class="button button-small wcfh-dn-note-btn" data-order="' . esc_attr( $order->get_order_number() ) . '" title="Note/location (printed on the delivery note and saved to the order)">📝 ' . ( $saved_dn_note !== '' ? 'Note/location ✓' : 'Note/location' ) . '</button>';
                                                                 foreach ( $order->get_items() as $item ) {
                                     if ( ! is_object( $item ) || ! method_exists( $item, 'get_product' ) ) {
                                         continue;
@@ -4187,8 +4195,12 @@ function wcfh_render_dashboard_page() {
                                     $saved_line = isset( $ship_draft['items'][ $item_id ] ) && is_array( $ship_draft['items'][ $item_id ] ) ? $ship_draft['items'][ $item_id ] : array();
                                     $line_on    = ! isset( $saved_line['include'] ) || ! empty( $saved_line['include'] );
                                     $line_qty   = isset( $saved_line['qty'] ) ? min( $qty, max( 1, (int) $saved_line['qty'] ) ) : $qty;
+                                    $line_note     = (string) $item->get_meta( '_wcfh_dn_item_note' );
+                                    $note_btn_html = '<button type="button" class="button button-small wcfh-dn-note-btn" data-order="' . esc_attr( $order->get_order_number() ) . '" title="Note against this product (printed under it on the delivery note and saved)">📝 ' . ( $line_note !== '' ? 'Note ✓' : 'Note' ) . '</button>';
+                                    $note_field_html = '<textarea name="dn_item_note[' . (int) $order_id . '][' . $item_id . ']" class="wcfh-dn-note-field" style="display:none;">' . esc_textarea( $line_note ) . '</textarea>'
+                                        . '<span class="wcfh-dn-note-display" style="' . ( $line_note === '' ? 'display:none;' : '' ) . 'background:#fff6d6;border-left:4px solid #e0a800;padding:4px 8px;margin-top:4px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span>' . esc_html( $line_note ) . '</span></span>';
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line%10$s" style="display:flex;align-items:flex-start;gap:6px;margin:2px 0;"><span style="flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:4px;"><span style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" %8$s> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%9$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:44px;min-height:0;height:24px;line-height:1;padding:0 4px;" aria-label="Delivery note quantity"></span>%7$s</span> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code></span></label>',
+                                        '<label class="wcfh-dn-line%10$s" style="display:flex;align-items:flex-start;gap:6px;margin:2px 0;"><span style="flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:4px;"><span style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" %8$s> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%9$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:44px;min-height:0;height:24px;line-height:1;padding:0 4px;" aria-label="Delivery note quantity"></span>%7$s</span> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code>%11$s</span></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
@@ -4198,7 +4210,8 @@ function wcfh_render_dashboard_page() {
                                         $note_btn_html,
                                         $line_on ? 'checked' : '',
                                         $line_qty,
-                                        $line_on ? '' : ' wcfh-dn-off'
+                                        $line_on ? '' : ' wcfh-dn-off',
+                                        $note_field_html
                                     );
                                 }
 
@@ -4223,7 +4236,10 @@ function wcfh_render_dashboard_page() {
                         ?>
                             <tr class="wcfh-order-row<?php
                                 // Traffic light: red = selected, light amber = APC label, dark amber = + delivery note, green = completed.
-                                if ( $wc_status === 'completed' ) {
+                                $delivery_tag = wcfh_dhl_delivery_tag( $order );
+                                if ( $delivery_tag && 'today' === $delivery_tag[0] ) {
+                                    echo ' wcfh-st-today';
+                                } elseif ( $wc_status === 'completed' ) {
                                     echo ' wcfh-st-done';
                                 } elseif ( 'dhl_shipped' === $fulfillment_status || '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
                                     echo ' wcfh-st-dhl';
@@ -4264,8 +4280,6 @@ function wcfh_render_dashboard_page() {
                                 </td>
                                 <td>
                                     <?php echo implode( '<br>', $items_html ); ?>
-                                    <textarea name="dn_customer_note[<?php echo esc_attr( $order_id ); ?>]" class="wcfh-dn-note-field" style="display:none;"><?php echo esc_textarea( $saved_dn_note ); ?></textarea>
-                                    <div class="wcfh-dn-note-display" style="<?php echo $saved_dn_note === '' ? 'display:none;' : ''; ?>background:#fff6d6;border-left:4px solid #e0a800;padding:6px 10px;margin-top:6px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span><?php echo esc_html( $saved_dn_note ); ?></span></div>
                                 </td>
                                 <td>
                                     <textarea name="delivery_instructions[<?php echo esc_attr( $order_id ); ?>]"
@@ -4315,6 +4329,7 @@ function wcfh_render_dashboard_page() {
                                 <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M y', $label_date_ts ) ) : '—'; ?></td>
                                 <td class="wcfh-fulfillment-flag-cell">
                                     <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
+                                    <?php if ( $delivery_tag ) : ?><br><span class="wcfh-delivery-tag" style="display:inline-block;margin-top:4px;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span><?php endif; ?>
                                 </td>
                                 <td class="wcfh-status-cell">
                                     <?php $dhl_tracking = (string) $order->get_meta( '_wcfh_dhl_tracking' ); if ( '' !== $dhl_tracking ) : ?>
@@ -4798,7 +4813,7 @@ function wcfh_render_dashboard_page() {
         (function() {
             const modal = document.createElement('div');
             modal.className = 'wcfh-note-modal';
-            modal.innerHTML = '<div class="wcfh-note-box"><h3 style="margin:0 0 4px;"></h3><p style="margin:0 0 8px;color:#50575e;font-size:12px;">Printed on the delivery note and saved to the order.</p><textarea rows="5"></textarea><p style="margin:10px 0 0;text-align:right;"><button type="button" class="button wcfh-note-cancel">Cancel</button> <button type="button" class="button button-primary wcfh-note-save">Save note</button></p></div>';
+            modal.innerHTML = '<div class="wcfh-note-box"><h3 style="margin:0 0 4px;"></h3><p style="margin:0 0 8px;color:#50575e;font-size:12px;">Printed under this product on the delivery note and saved to the order.</p><textarea rows="5"></textarea><p style="margin:10px 0 0;text-align:right;"><button type="button" class="button wcfh-note-cancel">Cancel</button> <button type="button" class="button button-primary wcfh-note-save">Save note</button></p></div>';
             document.body.appendChild(modal);
             const title = modal.querySelector('h3');
             const area = modal.querySelector('textarea');
@@ -4809,8 +4824,8 @@ function wcfh_render_dashboard_page() {
                 const btn = e.target.closest('.wcfh-dn-note-btn');
                 if (!btn) return;
                 activeBtn = btn;
-                activeField = btn.closest('tr').querySelector('.wcfh-dn-note-field');
-                title.textContent = 'Note/location - Order #' + btn.getAttribute('data-order');
+                activeField = btn.closest('.wcfh-dn-line').querySelector('.wcfh-dn-note-field');
+                title.textContent = 'Product note - Order #' + btn.getAttribute('data-order');
                 area.value = activeField ? activeField.value : '';
                 modal.classList.add('open');
                 area.focus();
@@ -4821,9 +4836,8 @@ function wcfh_render_dashboard_page() {
             modal.querySelector('.wcfh-note-save').addEventListener('click', function() {
                 if (activeField && activeBtn) {
                     activeField.value = area.value.trim();
-                    const btnText = '📝 ' + (activeField.value !== '' ? 'Note/location ✓' : 'Note/location');
-                    activeBtn.closest('tr').querySelectorAll('.wcfh-dn-note-btn').forEach(function(b) { b.textContent = btnText; });
-                    const shown = activeBtn.closest('tr').querySelector('.wcfh-dn-note-display');
+                    activeBtn.textContent = '📝 ' + (activeField.value !== '' ? 'Note ✓' : 'Note');
+                    const shown = activeBtn.closest('.wcfh-dn-line').querySelector('.wcfh-dn-note-display');
                     if (shown) {
                         shown.querySelector('span').textContent = activeField.value;
                         shown.style.display = activeField.value !== '' ? '' : 'none';
@@ -4833,7 +4847,9 @@ function wcfh_render_dashboard_page() {
                     const noteBody = new URLSearchParams();
                     noteBody.append('action', 'wcfh_save_dn_note');
                     noteBody.append('nonce', shipDraftNonce);
-                    noteBody.append('order_id', activeField.name.replace(/\D/g, ''));
+                    const noteIds = activeField.name.match(/\d+/g);
+                    noteBody.append('order_id', noteIds[0]);
+                    noteBody.append('item_id', noteIds[1]);
                     noteBody.append('note', activeField.value);
                     fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, { method: 'POST', credentials: 'same-origin', body: noteBody })
                         .then(function(res) { return res.json(); })
@@ -5335,7 +5351,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         $address_1    = $order->get_shipping_address_1() ?: $order->get_billing_address_1();
         $address_2    = $order->get_shipping_address_2() ?: $order->get_billing_address_2();
         $city         = $order->get_shipping_city() ?: $order->get_billing_city();
-        $county       = $order->get_shipping_state() ?: $order->get_billing_state();
+        $county       = wcfh_clean_county( $order->get_shipping_state() ) ?: wcfh_clean_county( $order->get_billing_state() );
         $postcode     = $order->get_shipping_postcode() ?: $order->get_billing_postcode();
         $country      = $order->get_shipping_country() ?: 'GB';
 
@@ -5627,8 +5643,13 @@ function wcfh_ajax_save_dn_note() {
     if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
         wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
     }
-    $order->update_meta_data( '_wcfh_dn_customer_note', trim( sanitize_textarea_field( wp_unslash( isset( $_POST['note'] ) ? (string) $_POST['note'] : '' ) ) ) );
-    $order->save();
+    $item_id = isset( $_POST['item_id'] ) ? absint( $_POST['item_id'] ) : 0;
+    $item    = $order->get_item( $item_id );
+    if ( ! $item ) {
+        wp_send_json_error( array( 'message' => 'Product line not found.' ), 404 );
+    }
+    $item->update_meta_data( '_wcfh_dn_item_note', trim( sanitize_textarea_field( wp_unslash( isset( $_POST['note'] ) ? (string) $_POST['note'] : '' ) ) ) );
+    $item->save();
     wp_send_json_success();
 }
 
