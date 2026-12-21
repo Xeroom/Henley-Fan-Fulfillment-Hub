@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.32
+ * Version: 2.46.33
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.32';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.33';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3919,6 +3919,20 @@ function wcfh_render_dashboard_page() {
             } ) );
         }
     }
+    if ( $current_view !== 'today_labels' && $server_search === '' ) {
+        $seen_order_ids = array();
+        foreach ( $orders as $order ) {
+            if ( is_object( $order ) ) {
+                $seen_order_ids[ $order->get_id() ] = true;
+            }
+        }
+        foreach ( wcfh_dhl_recent_shipment_orders() as $shipment_order ) {
+            if ( ! isset( $seen_order_ids[ $shipment_order->get_id() ] ) ) {
+                array_unshift( $orders, $shipment_order );
+                $seen_order_ids[ $shipment_order->get_id() ] = true;
+            }
+        }
+    }
 
     $just_booked_transient = 'wcfh_just_booked_ids_' . get_current_user_id();
     $just_booked_ids = get_transient( $just_booked_transient );
@@ -6137,6 +6151,7 @@ function wcfh_get_fulfillment_statuses() {
         'confirmed'   => 'Order confirmed from Casa',
         'backorder'   => 'Back order at Casa',
         'shipped'     => 'Order shipped from Casa',
+        'dhl_unmatched' => 'Shipped but no matching HFC order no',
         'dhl_shipped' => 'DHL shipped',
         'arrived'     => 'Order arrived at Office',
         'despatch'    => 'Despatch',
@@ -6148,7 +6163,7 @@ function wcfh_get_fulfillment_statuses() {
 function wcfh_get_order_fulfillment_status( $order ) {
     $status = wcfh_get_order_base_fulfillment_status( $order );
     // DHL tracking on the order means at least "DHL shipped", whatever earlier stage is stored.
-    if ( '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
+    if ( '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) && 'dhl_unmatched' !== $status ) {
         $order_of = array_keys( wcfh_get_fulfillment_statuses() );
         if ( array_search( $status, $order_of, true ) < array_search( 'dhl_shipped', $order_of, true ) ) {
             return 'dhl_shipped';
@@ -6185,6 +6200,7 @@ function wcfh_get_fulfillment_flag_html( $status ) {
         'confirmed'   => array( '#cffafe', '#0e7490' ),
         'backorder'   => array( '#fee2e2', '#b91c1c' ),
         'shipped'     => array( '#fef3c7', '#b45309' ),
+        'dhl_unmatched' => array( '#2563eb', '#ffffff' ),
         'dhl_shipped' => array( '#2563eb', '#ffffff' ),
         'arrived'     => array( '#ede9fe', '#6d28d9' ),
         'despatch'    => array( '#d1fae5', '#047857' ),

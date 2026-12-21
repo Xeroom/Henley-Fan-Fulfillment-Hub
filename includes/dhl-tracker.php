@@ -163,11 +163,28 @@ function wcfh_dhl_report( $number, $info ) {
     return implode( "\n", $lines );
 }
 
+function wcfh_dhl_acquire_lock( $timeout = 0 ) {
+    global $wpdb;
+    $lock_name = 'wcfh_dhl_run_lock_' . get_current_blog_id();
+    return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock_name, (int) $timeout ) ) === 1;
+}
+
+function wcfh_dhl_release_lock() {
+    global $wpdb;
+    $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', 'wcfh_dhl_run_lock_' . get_current_blog_id() ) );
+}
+
 // Looks a number up, stores the result and emails it when it is new or has changed.
-function wcfh_dhl_track( $number, $source = 'manual' ) {
+function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true ) {
+    $info    = wcfh_dhl_lookup( $number );
+    if ( $manage_lock && ! wcfh_dhl_acquire_lock( 5 ) ) {
+        return wcfh_dhl_error( 'A Casa email check is updating DHL tracking. Please try again shortly.' );
+    }
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
     $row     = $tracked[ $number ] ?? array( 'added' => time(), 'source' => $source, 'reported' => '' );
-    $info    = wcfh_dhl_lookup( $number );
+    if ( 'gmail' === $source ) {
+        $row['source'] = 'gmail';
+    }
     $hash    = md5( wp_json_encode( array( $info['found'] ?? false, $info['status'] ?? '', $info['estimated'] ?? '', $info['delivered'] ?? false ) ) );
 
     $row['checked']   = time();
@@ -183,6 +200,9 @@ function wcfh_dhl_track( $number, $source = 'manual' ) {
     }
     $tracked[ $number ] = $row;
     update_option( 'wcfh_dhl_tracked', $tracked, false );
+    if ( $manage_lock ) {
+        wcfh_dhl_release_lock();
+    }
     return $info;
 }
 
@@ -268,7 +288,9 @@ function wcfh_dhl_find_orders_by_po( $po ) {
         'meta_query' => array( array( 'key' => '_casafan_po_number', 'value' => $po, 'compare' => 'LIKE' ) ),
     ) );
     return array_values( array_filter( $orders, function ( $order ) use ( $po ) {
-        return ! is_a( $order, 'WC_Order_Refund' ) && preg_match( '/(?<!\d)' . preg_quote( $po, '/' ) . '(?!\d)/', (string) $order->get_meta( '_casafan_po_number' ) );
+        return ! is_a( $order, 'WC_Order_Refund' )
+            && ! $order->get_meta( '_wcfh_temporary_casa_shipment' )
+            && preg_match( '/(?<!\d)' . preg_quote( $po, '/' ) . '(?!\d)/', (string) $order->get_meta( '_casafan_po_number' ) );
     } ) );
 }
 
@@ -325,6 +347,96 @@ function wcfh_dhl_link_invoice( $po, $invoice ) {
         $count++;
     }
     return $count;
+}
+
+function wcfh_dhl_next_temporary_order_number() {
+    $next = max( 5000, (int) get_option( 'wcfh_dhl_next_temporary_order_number', 5000 ) );
+    while ( wc_get_orders( array(
+        'type'       => 'shop_order',
+        'status'     => array_keys( wc_get_order_statuses() ),
+        'limit'      => 1,
+        'meta_key'   => '_order_number',
+        'meta_value' => (string) $next,
+    ) ) ) {
+        $next++;
+    }
+    update_option( 'wcfh_dhl_next_temporary_order_number', $next + 1, false );
+    return $next;
+}
+
+function wcfh_dhl_unmatched_placeholder( $number, $row ) {
+    $order = $row['temporary_order_id'] ?? 0 ? wc_get_order( absint( $row['temporary_order_id'] ) ) : null;
+    if ( $order && ! is_a( $order, 'WC_Order_Refund' ) && 'trash' !== $order->get_status() ) {
+        return $order;
+    }
+    $existing = wc_get_orders( array(
+        'type'       => 'shop_order',
+        'status'     => array_keys( wc_get_order_statuses() ),
+        'limit'      => 1,
+        'meta_key'   => '_wcfh_temporary_dhl_tracking',
+        'meta_value' => (string) $number,
+    ) );
+    if ( ! empty( $existing ) && ! is_a( $existing[0], 'WC_Order_Refund' ) ) {
+        return $existing[0];
+    }
+
+    $order = wc_create_order( array(
+        'status'      => 'processing',
+        'created_via' => 'henley-hub-casa',
+    ) );
+    if ( is_wp_error( $order ) || ! $order ) {
+        return null;
+    }
+    $order->update_meta_data( '_order_number', (string) wcfh_dhl_next_temporary_order_number() );
+    $order->update_meta_data( '_wcfh_temporary_casa_shipment', '1' );
+    $order->update_meta_data( '_wcfh_temporary_dhl_tracking', (string) $number );
+    $order->update_meta_data( '_wcfh_dhl_tracking', (string) $number );
+    $order->update_meta_data( '_wcfh_fulfillment_status', 'dhl_unmatched' );
+    if ( ! empty( $row['po'] ) ) {
+        $order->update_meta_data( '_casafan_po_number', (string) $row['po'] );
+    }
+    $order->add_order_note( sprintf(
+        'Temporary shipment row created from a CasaFan email. DHL tracking %s%s has no matching Henley Fan order yet.',
+        $number,
+        ! empty( $row['po'] ) ? ' for PO ' . $row['po'] : ''
+    ) );
+    $order->save();
+    return $order;
+}
+
+function wcfh_dhl_recent_shipment_orders() {
+    $orders = array();
+    $seen   = array();
+    foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $row ) {
+        $temporary_id = absint( $row['temporary_order_id'] ?? 0 );
+        if ( $temporary_id ) {
+            $temporary = wc_get_order( $temporary_id );
+            if ( $temporary && ! is_a( $temporary, 'WC_Order_Refund' ) && ! in_array( $temporary->get_status(), array( 'trash', 'cancelled' ), true ) ) {
+                $orders[] = $temporary;
+                $seen[ $temporary_id ] = true;
+            }
+        }
+        if ( time() - (int) ( $row['added'] ?? 0 ) > 7 * DAY_IN_SECONDS ) {
+            continue;
+        }
+        $ids = array();
+        if ( ! empty( $row['po'] ) ) {
+            foreach ( wcfh_dhl_find_orders_by_po( (string) $row['po'] ) as $order ) {
+                $ids[] = (int) $order->get_id();
+            }
+        }
+        foreach ( array_filter( array_unique( $ids ) ) as $id ) {
+            if ( isset( $seen[ $id ] ) ) {
+                continue;
+            }
+            $order = wc_get_order( $id );
+            if ( $order && ! is_a( $order, 'WC_Order_Refund' ) && ! in_array( $order->get_status(), array( 'trash', 'cancelled' ), true ) ) {
+                $orders[] = $order;
+                $seen[ $id ] = true;
+            }
+        }
+    }
+    return $orders;
 }
 
 // Collects PDF attachment ids from a Gmail message payload.
@@ -461,8 +573,7 @@ function wcfh_dhl_poll_mailbox() {
         }
         $number = wcfh_dhl_extract_number( $text );
         if ( $number ) {
-            $already = isset( ( (array) get_option( 'wcfh_dhl_tracked', array() ) )[ $number ] );
-            wcfh_dhl_track( $number, 'gmail' );
+            wcfh_dhl_track( $number, 'gmail', false );
             $po = wcfh_dhl_extract_po( $text );
             if ( '' !== $po ) {
                 $tracked                    = (array) get_option( 'wcfh_dhl_tracked', array() );
@@ -470,10 +581,8 @@ function wcfh_dhl_poll_mailbox() {
                 $tracked[ $number ]['linked'] = false;
                 update_option( 'wcfh_dhl_tracked', $tracked, false );
             }
-            if ( ! $already ) {
-                $GLOBALS['wcfh_dhl_found'][] = array( 'Tracking ' . $number, $po );
-                $count++;
-            }
+            $GLOBALS['wcfh_dhl_found'][] = array( 'Tracking ' . $number, $po );
+            $count++;
         }
     }
     update_option( 'wcfh_dhl_seen_msgs2', array_slice( $seen, -200 ), false );
@@ -482,20 +591,40 @@ function wcfh_dhl_poll_mailbox() {
 
 // Cron: poll Gmail for new numbers, then re-check anything not yet delivered (emails only on change).
 function wcfh_dhl_run() {
+    if ( ! wcfh_dhl_acquire_lock() ) {
+        return new WP_Error( 'wcfh_dhl_busy', 'A Casa email check is already running. Please try again shortly.' );
+    }
     $result = get_option( 'wcfh_dhl_refresh_token' ) ? wcfh_dhl_poll_mailbox() : 0;
+    if ( is_wp_error( $result ) ) {
+        wcfh_dhl_release_lock();
+        return $result;
+    }
     $linked    = 0;
     $details   = array();
     $unmatched = array();
     $tracked   = (array) get_option( 'wcfh_dhl_tracked', array() );
     foreach ( $tracked as $number => $row ) {
-        if ( empty( $row['po'] ) || ! empty( $row['linked'] ) ) {
+        if ( ! empty( $row['linked'] ) || 'gmail' !== ( $row['source'] ?? '' ) ) {
             continue;
         }
-        if ( wcfh_dhl_link_orders( (string) $number, $row['po'] ) ) {
+        $linked_count = ! empty( $row['po'] ) ? wcfh_dhl_link_orders( (string) $number, $row['po'] ) : 0;
+        if ( $linked_count ) {
             $tracked[ $number ]['linked'] = true;
-            $linked++;
+            $linked += $linked_count;
+            $placeholder_id = absint( $row['temporary_order_id'] ?? 0 );
+            if ( $placeholder_id ) {
+                $placeholder = wc_get_order( $placeholder_id );
+                if ( $placeholder && $placeholder->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+                    $placeholder->update_status( 'cancelled', 'Matching Henley Fan order linked from CasaFan tracking email.' );
+                    $placeholder->save();
+                }
+            }
         } else {
-            $unmatched[] = $row['po'];
+            $placeholder = wcfh_dhl_unmatched_placeholder( (string) $number, $row );
+            if ( $placeholder ) {
+                $tracked[ $number ]['temporary_order_id'] = $placeholder->get_id();
+            }
+            $unmatched[] = ! empty( $row['po'] ) ? $row['po'] : 'unknown for DHL ' . $number;
         }
     }
     update_option( 'wcfh_dhl_tracked', $tracked, false );
@@ -551,9 +680,10 @@ function wcfh_dhl_run() {
     foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $number => $row ) {
         $age = time() - (int) ( $row['added'] ?? 0 );
         if ( empty( $row['delivered'] ) && $age < 60 * DAY_IN_SECONDS && time() - (int) ( $row['checked'] ?? 0 ) > 20 * MINUTE_IN_SECONDS ) {
-            wcfh_dhl_track( (string) $number, $row['source'] ?? 'manual' );
+            wcfh_dhl_track( (string) $number, $row['source'] ?? 'manual', false );
         }
     }
+    wcfh_dhl_release_lock();
     return $result;
 }
 
