@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.46
+ * Version: 2.46.47
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.46';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.47';
 }
 
 function wcfh_get_saved_github_token() {
@@ -5544,7 +5544,7 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
     $cc_emails    = array_values( array_diff( $cc_emails, $to ) );
     $po_num       = (int) get_option( 'wcfh_next_po_number', 2952 );
     $po_reference = 'Casafan PO ' . $po_num;
-    $subject      = sprintf( 'PO%d - Henley Fan', $po_num );
+    $subject      = sprintf( 'PO%d - New Purchase Order from Henley Fan', $po_num );
     $admin_name   = trim( (string) get_option( 'wcfh_fulfillment_admin_name', '' ) );
     $message      = trim( sanitize_textarea_field( get_option( 'wcfh_casafan_standard_message', "Hello Casafan Team,\n\nPlease process the following purchase order." ) ) );
     $address      = trim( '' !== $custom_address ? $custom_address : (string) get_option( 'wcfh_casafan_delivery_address', '' ) );
