@@ -302,11 +302,20 @@ function wcfh_dhl_link_orders( $number, $po ) {
             $order->update_meta_data( '_wcfh_dhl_tracking', $number );
             $order->add_order_note( sprintf( 'Casa shipped via DHL for PO %s. Tracking number %s: %s', $po, $number, wcfh_dhl_track_url( $number ) ) );
         }
+        $order->update_meta_data( '_wcfh_dhl_ship_date', wcfh_dhl_ship_date_for_number( $number ) );
         wcfh_advance_fulfillment_status( $order, 'dhl_shipped' );
         $order->save();
         $count++;
     }
     return $count;
+}
+
+function wcfh_dhl_ship_date_for_number( $number ) {
+    $row = (array) ( (array) get_option( 'wcfh_dhl_tracked', array() )[ $number ] ?? array() );
+    if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) ( $row['ship_date'] ?? '' ) ) ) {
+        return (string) $row['ship_date'];
+    }
+    return ! empty( $row['added'] ) ? wp_date( 'Y-m-d', (int) $row['added'] ) : '';
 }
 
 // Records the Casa proforma invoice number on the order(s) for this PO and moves them to "PI Order Confirmed".
@@ -381,16 +390,23 @@ function wcfh_dhl_unmatched_placeholder( $number, $row ) {
     }
 
     $order = wc_create_order( array(
-        'status'      => 'processing',
+        'status'      => 'pending',
         'created_via' => 'henley-hub-casa',
     ) );
     if ( is_wp_error( $order ) || ! $order ) {
         return null;
     }
+    $order->set_billing_first_name( 'Henley Fan Hub -' );
+    $order->set_billing_last_name( 'Missing Order' );
+    $order->set_billing_company( 'Henley Fan Hub - Missing Order' );
+    $order->set_shipping_first_name( 'Henley Fan Hub -' );
+    $order->set_shipping_last_name( 'Missing Order' );
+    $order->set_shipping_company( 'Henley Fan Hub - Missing Order' );
     $order->update_meta_data( '_order_number', (string) wcfh_dhl_next_temporary_order_number() );
     $order->update_meta_data( '_wcfh_temporary_casa_shipment', '1' );
     $order->update_meta_data( '_wcfh_temporary_dhl_tracking', (string) $number );
     $order->update_meta_data( '_wcfh_dhl_tracking', (string) $number );
+    $order->update_meta_data( '_wcfh_dhl_ship_date', wcfh_dhl_ship_date_for_number( $number ) );
     $order->update_meta_data( '_wcfh_fulfillment_status', 'dhl_unmatched' );
     if ( ! empty( $row['po'] ) ) {
         $order->update_meta_data( '_casafan_po_number', (string) $row['po'] );
@@ -401,8 +417,15 @@ function wcfh_dhl_unmatched_placeholder( $number, $row ) {
         ! empty( $row['po'] ) ? ' for PO ' . $row['po'] : ''
     ) );
     $order->save();
+    $order->update_status( 'processing', 'Temporary DHL shipment row created from CasaFan email.' );
     return $order;
 }
+
+add_filter( 'woocommerce_email_subject_new_order', function( $subject, $order ) {
+    return $order && $order->get_meta( '_wcfh_temporary_casa_shipment' )
+        ? 'New blank missing order created for DHL Shipment'
+        : $subject;
+}, 10, 2 );
 
 function wcfh_dhl_recent_shipment_orders() {
     $orders = array();
@@ -575,12 +598,28 @@ function wcfh_dhl_poll_mailbox() {
         if ( $number ) {
             wcfh_dhl_track( $number, 'gmail', false );
             $po = wcfh_dhl_extract_po( $text );
+            $email_date = wcfh_dhl_header( $msg, 'Date' );
+            $ship_date  = '';
+            if ( '' !== $email_date ) {
+                try {
+                    $ship_date = ( new DateTime( $email_date ) )->format( 'Y-m-d' );
+                } catch ( Exception $e ) {
+                    $ship_date = '';
+                }
+            }
+            if ( '' === $ship_date ) {
+                $sent_ts  = ! empty( $msg['internalDate'] ) ? (int) ( $msg['internalDate'] / 1000 ) : time();
+                $ship_date = wp_date( 'Y-m-d', $sent_ts );
+            }
+            $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+            if ( ! empty( $tracked[ $number ] ) ) {
+                $tracked[ $number ]['ship_date'] = $ship_date;
+            }
             if ( '' !== $po ) {
-                $tracked                    = (array) get_option( 'wcfh_dhl_tracked', array() );
                 $tracked[ $number ]['po']   = $po;
                 $tracked[ $number ]['linked'] = false;
-                update_option( 'wcfh_dhl_tracked', $tracked, false );
             }
+            update_option( 'wcfh_dhl_tracked', $tracked, false );
             $GLOBALS['wcfh_dhl_found'][] = array( 'Tracking ' . $number, $po );
             $count++;
         }
