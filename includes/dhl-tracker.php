@@ -642,13 +642,13 @@ function wcfh_dhl_poll_notifications() {
             return $msg;
         }
         $seen[] = $item['id'];
-        $checked++;
         $subject = wcfh_dhl_header( $msg, 'Subject' );
         $text    = wcfh_dhl_part_text( $msg['payload'] ?? array() );
         $number  = preg_match( '/Waybill\s*(?:No\.?|number)?\s*:?\s*(\d{8,20})/i', wp_strip_all_tags( $text ), $wb ) ? $wb[1] : wcfh_dhl_extract_number( $subject . ' ' . $text );
         if ( '' === $number ) {
             continue;
         }
+        $checked++;
         $sent = ! empty( $msg['internalDate'] ) ? (int) ( $msg['internalDate'] / 1000 ) : time();
         $date = wcfh_dhl_notification_date( $subject, $text, $sent );
         if ( '' === $date ) {

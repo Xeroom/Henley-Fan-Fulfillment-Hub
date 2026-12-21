@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.21
+ * Version: 2.46.32
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.21';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.32';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1178,6 +1178,95 @@ function wcfh_query_todays_labeled_orders() {
     } );
 
     return $labeled_orders;
+}
+
+function wcfh_processed_label_timestamp( $order ) {
+    $booked_at = trim( (string) $order->get_meta( '_apc_booked_at' ) );
+    if ( $booked_at !== '' ) {
+        try {
+            $booked = new DateTime( $booked_at, wp_timezone() );
+            return $booked->getTimestamp();
+        } catch ( Exception $e ) {
+            // Fall back to the date embedded in the consignment for legacy records.
+        }
+    }
+
+    $consignment = trim( (string) $order->get_meta( '_apc_consignment_number' ) );
+    if ( preg_match( '/^(\d{8})/', $consignment, $match ) ) {
+        $timestamp = DateTime::createFromFormat( '!Ymd', $match[1], wp_timezone() );
+        return $timestamp ? $timestamp->getTimestamp() : 0;
+    }
+
+    return 0;
+}
+
+// Label transactions from the requested date onward, newest first. Search is limited to this label history.
+function wcfh_get_processed_label_orders( $from_date, $search = '' ) {
+    global $wpdb;
+    $from_date = (string) $from_date;
+    $cutoff    = ( new DateTime( $from_date . ' 00:00:00', wp_timezone() ) )->getTimestamp();
+    $orders    = array();
+
+    if ( wcfh_index_ready() && ( wcfh_index_months() === 0 || wcfh_index_months() >= 12 ) ) {
+        $where         = array();
+        $terms         = preg_split( '/\s+/', strtolower( ltrim( trim( $search ), '#' ) ), -1, PREG_SPLIT_NO_EMPTY );
+        $cutoff_local  = $from_date . ' 00:00:00';
+        $cutoff_compact = str_replace( '-', '', $from_date );
+        $where[]       = $wpdb->prepare(
+            "((booked_at >= %s) OR (booked_at IS NULL AND apc_consignment >= %s))",
+            $cutoff_local,
+            $cutoff_compact
+        );
+        $where[] = "(apc_consignment <> '' OR apc_order_id <> '')";
+        foreach ( $terms as $term ) {
+            $like    = '%' . $wpdb->esc_like( $term ) . '%';
+            $where[] = $wpdb->prepare( "(search_text LIKE %s OR REPLACE(search_text,' ','') LIKE %s)", $like, $like );
+        }
+        $ids = $wpdb->get_col(
+            'SELECT order_id FROM ' . wcfh_index_table()
+            . ' WHERE ' . implode( ' AND ', $where )
+            . ' ORDER BY booked_at DESC, apc_consignment DESC'
+        );
+        $orders = array_values( array_filter( array_map( 'wc_get_order', array_map( 'intval', $ids ) ) ) );
+    }
+
+    $base_query = array(
+        'type'    => 'shop_order',
+        'status'  => array_keys( wc_get_order_statuses() ),
+        'limit'   => -1,
+        'orderby' => 'modified',
+        'order'   => 'DESC',
+    );
+    $orders = array_merge( $orders, wc_get_orders( array_merge( $base_query, array(
+        'meta_key'     => '_apc_booked_at',
+        'meta_value'   => $from_date . ' 00:00:00',
+        'meta_compare' => '>=',
+    ) ) ) );
+    foreach ( wc_get_orders( array_merge( $base_query, array(
+        'meta_key'     => '_apc_consignment_number',
+        'meta_value'   => str_replace( '-', '', $from_date ),
+        'meta_compare' => '>=',
+    ) ) ) as $legacy_order ) {
+        $orders[] = $legacy_order;
+    }
+
+    $seen   = array();
+    $orders = array_values( array_filter( $orders, function( $order ) use ( $cutoff, &$seen ) {
+        if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) || isset( $seen[ $order->get_id() ] ) ) {
+            return false;
+        }
+        $seen[ $order->get_id() ] = true;
+        return wcfh_processed_label_timestamp( $order ) >= $cutoff
+            && ( trim( (string) $order->get_meta( '_apc_consignment_number' ) ) !== '' || trim( (string) $order->get_meta( '_apc_order_id' ) ) !== '' );
+    } ) );
+
+    if ( $search !== '' ) {
+        $orders = wcfh_filter_orders_by_search( $orders, $search );
+    }
+    usort( $orders, function( $a, $b ) {
+        return wcfh_processed_label_timestamp( $b ) <=> wcfh_processed_label_timestamp( $a );
+    } );
+    return $orders;
 }
 
 // 3. Render Settings Page
@@ -2012,6 +2101,7 @@ function wcfh_handle_print_batch_labels() {
         if ( ! empty( $b64_list ) ) {
             foreach ( $b64_list as $b64 ) {
                 $labels_data[] = array(
+                    'order_id'     => $oid,
                     'order_number' => $order->get_order_number(),
                     'waybill'      => $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ),
                     'b64'          => $b64,
@@ -2137,6 +2227,24 @@ function wcfh_handle_print_batch_labels() {
             const container = document.getElementById('pages-container');
             const statusEl  = document.getElementById('status-text');
             const printBtn  = document.getElementById('print-btn');
+            const renderedOrderIds = new Set();
+            const expectedDocuments = new Map();
+            const completedDocuments = new Map();
+            labelDocs.forEach(function(item) {
+                expectedDocuments.set(item.order_id, (expectedDocuments.get(item.order_id) || 0) + 1);
+            });
+            window.addEventListener('afterprint', function() {
+                const printedBody = new URLSearchParams();
+                printedBody.append('action', 'wcfh_mark_apc_labels_printed');
+                printedBody.append('nonce', <?php echo wp_json_encode( wp_create_nonce( 'wcfh_email_apc_labels' ) ); ?>);
+                printedBody.append('order_ids', Array.from(renderedOrderIds).join(','));
+                fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                    body: printedBody.toString()
+                });
+            }, { once: true });
 
             function base64ToUint8Array(base64) {
                 const raw = atob(base64);
@@ -2153,6 +2261,9 @@ function wcfh_handle_print_batch_labels() {
                     try {
                         const pdfData = base64ToUint8Array(item.b64);
                         const pdf = await pdfjsLib.getDocument({ data: pdfData }).promise;
+                        if (pdf.numPages < 1) {
+                            throw new Error('The label PDF has no pages.');
+                        }
                         for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
                             const page = await pdf.getPage(pageNum);
                             const viewport = page.getViewport({ scale: 3.0 });
@@ -2167,13 +2278,21 @@ function wcfh_handle_print_batch_labels() {
                             container.appendChild(sheet);
                             totalPages++;
                         }
+                        completedDocuments.set(item.order_id, (completedDocuments.get(item.order_id) || 0) + 1);
                     } catch (err) {
                         console.error('Error rendering order ' + item.order_number, err);
                     }
                 }
+                expectedDocuments.forEach(function(expected, orderId) {
+                    if ((completedDocuments.get(orderId) || 0) === expected) {
+                        renderedOrderIds.add(orderId);
+                    }
+                });
                 statusEl.textContent = totalPages + ' Zebra label(s) across ' + labelDocs.length + ' order(s) ready.';
-                printBtn.disabled = false;
-                setTimeout(() => window.print(), 400);
+                if (totalPages > 0) {
+                    printBtn.disabled = false;
+                    setTimeout(() => window.print(), 400);
+                }
             }
 
             renderAllLabels();
@@ -2314,17 +2433,47 @@ function wcfh_ajax_prepare_apc_label_email() {
         }
     }
 
-    $raw_ids    = isset( $_POST['order_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['order_ids'] ) ) : '';
+    $all_today = $is_preview && ! empty( $_POST['all_today'] );
+    if ( $all_today ) {
+        $raw_ids = implode( ',', array_map( function( $order ) {
+            return (string) $order->get_id();
+        }, wcfh_get_processed_label_orders( current_time( 'Y-m-d' ) ) ) );
+        if ( $raw_ids === '' ) {
+            wp_send_json_error( array( 'message' => 'No APC labels have been created today.' ), 400 );
+        }
+    } else {
+        $raw_ids = isset( $_POST['order_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['order_ids'] ) ) : '';
+    }
     $label_data = wcfh_get_apc_label_email_data( explode( ',', $raw_ids ) );
     if ( is_wp_error( $label_data ) ) {
         wp_send_json_error( array( 'message' => $label_data->get_error_message() ), 400 );
     }
-
     wp_send_json_success( array(
         'location_name' => $location['name'],
+        'order_ids'     => $label_data['order_ids'],
         'labels'        => $label_data['labels'],
         'rows'          => $label_data['rows'],
     ) );
+}
+
+add_action( 'wp_ajax_wcfh_mark_apc_labels_printed', 'wcfh_ajax_mark_apc_labels_printed' );
+function wcfh_ajax_mark_apc_labels_printed() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_send_json_error( array( 'message' => 'Unauthorized.' ), 403 );
+    }
+    if ( ! check_ajax_referer( 'wcfh_email_apc_labels', 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Security check failed. Reload the page and try again.' ), 403 );
+    }
+
+    $order_ids = array_values( array_unique( array_filter( array_map( 'absint', explode( ',', sanitize_text_field( wp_unslash( $_POST['order_ids'] ?? '' ) ) ) ) ) ) );
+    foreach ( $order_ids as $order_id ) {
+        $order = wc_get_order( $order_id );
+        if ( $order && ! is_a( $order, 'WC_Order_Refund' ) ) {
+            $order->update_meta_data( '_apc_label_printed', current_time( 'mysql' ) );
+            $order->save();
+        }
+    }
+    wp_send_json_success( array( 'order_ids' => $order_ids ) );
 }
 
 add_action( 'wp_ajax_wcfh_email_merged_apc_labels', 'wcfh_ajax_email_merged_apc_labels' );
@@ -3721,48 +3870,54 @@ function wcfh_render_dashboard_page() {
         $order_query['s'] = $server_search;
     }
 
-    $use_index = $server_search !== '' && wcfh_index_ready();
-    if ( $use_index ) {
-        $recent_orders = wcfh_index_search_orders( $server_search );
-    } elseif ( $server_search === '' && wcfh_index_ready() ) {
-        $recent_orders = wcfh_index_recent_orders( $order_query['status'], 25 );
+    $today_labeled_orders = wcfh_get_todays_labeled_orders( '' );
+    if ( $current_view === 'today_labels' ) {
+        $label_from = $server_search !== ''
+            ? current_datetime()->modify( '-12 months' )->format( 'Y-m-d' )
+            : current_datetime()->modify( '-2 weeks' )->format( 'Y-m-d' );
+        $orders = wcfh_get_processed_label_orders( $label_from, $server_search );
+        $use_index    = false;
+        $recent_orders = array();
     } else {
-        $recent_orders = wc_get_orders( $order_query );
-        if ( $server_search !== '' ) {
-            $known_ids = array_map( function( $o ) { return $o->get_id(); }, $recent_orders );
-            foreach ( wcfh_find_orders_by_reference_meta( $server_search ) as $meta_order ) {
-                if ( ! in_array( $meta_order->get_id(), $known_ids, true ) ) {
-                    $recent_orders[] = $meta_order;
+        $use_index = $server_search !== '' && wcfh_index_ready();
+        if ( $use_index ) {
+            $recent_orders = wcfh_index_search_orders( $server_search );
+        } elseif ( $server_search === '' && wcfh_index_ready() ) {
+            $recent_orders = wcfh_index_recent_orders( $order_query['status'], 25 );
+        } else {
+            $recent_orders = wc_get_orders( $order_query );
+            if ( $server_search !== '' ) {
+                $known_ids = array_map( function( $o ) { return $o->get_id(); }, $recent_orders );
+                foreach ( wcfh_find_orders_by_reference_meta( $server_search ) as $meta_order ) {
+                    if ( ! in_array( $meta_order->get_id(), $known_ids, true ) ) {
+                        $recent_orders[] = $meta_order;
+                    }
                 }
             }
         }
-    }
-    $today_labeled_orders = wcfh_get_todays_labeled_orders( $server_search );
-    if ( $server_search !== '' ) {
-        if ( ! $use_index ) {
-            $recent_orders = wcfh_filter_orders_by_search( $recent_orders, $server_search );
-        }
-        $today_labeled_orders = wcfh_filter_orders_by_search( $today_labeled_orders, $server_search );
-    }
-    $today_labels_count   = count( $today_labeled_orders );
-    if ( $server_search !== '' ) {
-        // A search looks across every view so matches are never hidden by the Processing / Today tabs.
-        $orders   = array();
-        $seen_ids = array();
-        foreach ( array_merge( $recent_orders, $today_labeled_orders ) as $found_order ) {
-            if ( is_object( $found_order ) && ! is_a( $found_order, 'WC_Order_Refund' ) && ! isset( $seen_ids[ $found_order->get_id() ] ) ) {
-                $seen_ids[ $found_order->get_id() ] = true;
-                $orders[] = $found_order;
+        if ( $server_search !== '' ) {
+            if ( ! $use_index ) {
+                $recent_orders = wcfh_filter_orders_by_search( $recent_orders, $server_search );
             }
+            $today_labeled_orders = wcfh_filter_orders_by_search( $today_labeled_orders, $server_search );
         }
-    } elseif ( $current_view === 'today_labels' ) {
-        $orders = $today_labeled_orders;
-    } elseif ( $current_view === 'all' ) {
-        $orders = $recent_orders;
-    } else {
-        $orders = array_values( array_filter( $recent_orders, function( $order ) {
-            return is_object( $order ) && ! is_a( $order, 'WC_Order_Refund' ) && $order->get_status() === 'processing';
-        } ) );
+        if ( $server_search !== '' ) {
+            // A search looks across every view so matches are never hidden by the Processing / All tabs.
+            $orders   = array();
+            $seen_ids = array();
+            foreach ( array_merge( $recent_orders, $today_labeled_orders ) as $found_order ) {
+                if ( is_object( $found_order ) && ! is_a( $found_order, 'WC_Order_Refund' ) && ! isset( $seen_ids[ $found_order->get_id() ] ) ) {
+                    $seen_ids[ $found_order->get_id() ] = true;
+                    $orders[] = $found_order;
+                }
+            }
+        } elseif ( $current_view === 'all' ) {
+            $orders = $recent_orders;
+        } else {
+            $orders = array_values( array_filter( $recent_orders, function( $order ) {
+                return is_object( $order ) && ! is_a( $order, 'WC_Order_Refund' ) && $order->get_status() === 'processing';
+            } ) );
+        }
     }
 
     $just_booked_transient = 'wcfh_just_booked_ids_' . get_current_user_id();
@@ -3797,13 +3952,18 @@ function wcfh_render_dashboard_page() {
     $pinned_orders = array();
     $cleared       = get_option( 'wcfh_pinned_cleared', array() );
     $cleared_ids   = ( is_array( $cleared ) && ( $cleared['date'] ?? '' ) === current_time( 'Y-m-d' ) ) ? array_map( 'absint', (array) ( $cleared['ids'] ?? array() ) ) : array();
+    $loaded_ids    = array_fill_keys( array_map( function( $order ) { return (int) $order->get_id(); }, array_filter( $orders, 'is_object' ) ), true );
     foreach ( wcfh_get_todays_labeled_orders( '' ) as $pin_order ) {
-        if ( is_object( $pin_order ) && ! is_a( $pin_order, 'WC_Order_Refund' ) && ! in_array( $pin_order->get_id(), $cleared_ids, true ) ) {
+        if (
+            is_object( $pin_order )
+            && ! is_a( $pin_order, 'WC_Order_Refund' )
+            && ( $current_view === 'today_labels' ? isset( $loaded_ids[ $pin_order->get_id() ] ) : ! in_array( $pin_order->get_id(), $cleared_ids, true ) )
+        ) {
             $pinned_orders[ $pin_order->get_id() ] = $pin_order;
         }
     }
     // Orders just labelled are always pinned, whatever their WooCommerce status.
-    foreach ( array_merge( $just_booked_ids, wcfh_get_manual_pinned_ids() ) as $manual_id ) {
+    foreach ( $current_view === 'today_labels' ? $just_booked_ids : array_merge( $just_booked_ids, wcfh_get_manual_pinned_ids() ) as $manual_id ) {
         $manual_order = isset( $pinned_orders[ $manual_id ] ) ? null : wc_get_order( $manual_id );
         if ( $manual_order && ! is_a( $manual_order, 'WC_Order_Refund' ) ) {
             $pinned_orders[ $manual_id ] = $manual_order;
@@ -3826,7 +3986,7 @@ function wcfh_render_dashboard_page() {
     // Each row is several KB of HTML, so broad searches show the first 30 matches unless the user asks for all.
     $search_total = count( $orders );
     $search_cap   = 30;
-    $search_capped = $server_search !== '' && empty( $_GET['show_all'] ) && $search_total > $search_cap;
+    $search_capped = $current_view !== 'today_labels' && $server_search !== '' && empty( $_GET['show_all'] ) && $search_total > $search_cap;
     if ( $search_capped ) {
         $orders = array_slice( $orders, 0, $search_cap );
     }
@@ -3879,7 +4039,7 @@ function wcfh_render_dashboard_page() {
 
         <div id="wcfh-ajax-notices" aria-live="polite"></div>
         <?php if ( $server_search !== '' ) : ?>
-            <div class="notice notice-info inline"><p>Search for <strong><?php echo esc_html( $server_search ); ?></strong> found <strong><?php echo count( $search_match_ids ); ?></strong> matching order(s) across all statuses<?php echo count( $orders ) > count( $search_match_ids ) ? ' (plus ' . ( count( $orders ) - count( $search_match_ids ) ) . ' pinned order(s) shown at the top)' : ''; ?>. <?php if ( wcfh_index_ready() && wcfh_index_months() ) : ?>Searched the last <?php echo esc_html( wcfh_index_months() ); ?> months of the Hub index table.<?php endif; ?> <a href="<?php echo esc_url( $base_page_url ); ?>">Clear search</a></p></div>
+            <div class="notice notice-info inline"><p>Search for <strong><?php echo esc_html( $server_search ); ?></strong> found <strong><?php echo count( $search_match_ids ); ?></strong> matching <?php echo $current_view === 'today_labels' ? 'processed label transaction(s) from the last 12 months' : 'order(s) across all statuses'; ?><?php echo count( $orders ) > count( $search_match_ids ) ? ' (plus ' . ( count( $orders ) - count( $search_match_ids ) ) . ' pinned order(s) shown at the top)' : ''; ?>. <a href="<?php echo esc_url( $view_page_url ); ?>">Clear search</a></p></div>
         <?php endif; ?>
 
         <!-- View Tabs -->
@@ -3899,7 +4059,7 @@ function wcfh_render_dashboard_page() {
             <li>
                 <a href="<?php echo esc_url( add_query_arg( 'view', 'today_labels', $base_page_url ) ); ?>"
                    class="<?php echo $current_view === 'today_labels' ? 'current' : ''; ?>">
-                   Today's Processed Labels (<?php echo esc_html( $today_labels_count ); ?>)
+                   Recently Processed Labels
                 </a>
             </li>
         </ul>
@@ -3929,19 +4089,13 @@ function wcfh_render_dashboard_page() {
                 .wcfh-today-labelled > th, .wcfh-today-labelled > td { background:#fde4e2 !important; }
                 .wcfh-today-labelled.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-today-alt > td { background:#f9cbc8 !important; }
                 .wcfh-today-labelled > th.check-column { box-shadow:inset 4px 0 0 #d93025; }
-                .wcfh-today-labelled.wcfh-st-label > th, .wcfh-today-labelled.wcfh-st-label > td { background:#fffbc7 !important; }
-                .wcfh-today-labelled.wcfh-st-label.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-st-label.wcfh-today-alt > td { background:#fff59a !important; }
-                .wcfh-today-labelled.wcfh-st-label > th.check-column { box-shadow:inset 4px 0 0 #f5e000; }
-                .wcfh-today-labelled.wcfh-st-dn > th, .wcfh-today-labelled.wcfh-st-dn > td { background:#ffe0a3 !important; }
-                .wcfh-today-labelled.wcfh-st-dn.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-st-dn.wcfh-today-alt > td { background:#ffd27a !important; }
-                .wcfh-today-labelled.wcfh-st-dn > th.check-column { box-shadow:inset 4px 0 0 #f0a500; }
-                .wcfh-today-labelled.wcfh-st-done > th, .wcfh-today-labelled.wcfh-st-done > td { background:#e3f4e8 !important; }
-                .wcfh-today-labelled.wcfh-st-done.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-st-done.wcfh-today-alt > td { background:#c8e8d2 !important; }
-                .wcfh-today-labelled.wcfh-st-done > th.check-column { box-shadow:inset 4px 0 0 #1e8e3e; }
                 .wcfh-order-row.wcfh-st-dhl > th, .wcfh-order-row.wcfh-st-dhl > td { background:#dbeafe !important; }
-                .wcfh-order-row.wcfh-st-today > th, .wcfh-order-row.wcfh-st-today > td, .wcfh-today-labelled.wcfh-st-today > th, .wcfh-today-labelled.wcfh-st-today > td { background:#e9d5ff !important; }
+                .wcfh-order-row.wcfh-st-today > th, .wcfh-order-row.wcfh-st-today > td { background:#e9d5ff !important; }
                 .wcfh-order-row.wcfh-st-today > th.check-column { box-shadow:inset 4px 0 0 #7e22ce; }
                 .wcfh-order-row.wcfh-st-dhl > th.check-column { box-shadow:inset 4px 0 0 #2563eb; }
+                .wcfh-order-row.wcfh-today-labelled > th, .wcfh-order-row.wcfh-today-labelled > td { background:#fde4e2 !important; }
+                .wcfh-order-row.wcfh-today-labelled.wcfh-today-alt > th, .wcfh-order-row.wcfh-today-labelled.wcfh-today-alt > td { background:#f9cbc8 !important; }
+                .wcfh-order-row.wcfh-today-labelled > th.check-column { box-shadow:inset 4px 0 0 #d93025; }
                 .wcfh-unpin-row { display:none !important; margin-top:4px !important; }
                 .wcfh-today-labelled .wcfh-unpin-row { display:inline-block !important; }
                 .wcfh-dn-line.wcfh-dn-off { opacity:.5; text-decoration:line-through; }
@@ -4000,6 +4154,11 @@ function wcfh_render_dashboard_page() {
                             ✉ Email Manifest
                         </button>
                     </div>
+                    <div class="wcfh-btn-row">
+                        <button type="submit" id="wcfh-preview-all-today-labels-btn" name="wcfh_action" value="preview_all_today_apc_labels" class="button">
+                            🖨️ Preview ALL Today's Labels
+                        </button>
+                    </div>
                     <div class="wcfh-panel-row">
                         <strong>APC manifest PDF:</strong>
                         <input type="file" name="wcfh_apc_manifest_pdf" accept="application/pdf,.pdf">
@@ -4056,11 +4215,11 @@ function wcfh_render_dashboard_page() {
                     <label for="wcfh-search-input" class="screen-reader-text">Search orders</label>
                     <input type="search"
                            id="wcfh-search-input"
-                           placeholder="🔍 Search Order #, Customer Name, Postcode, or SKU..."
+                           placeholder="<?php echo $current_view === 'today_labels' ? '🔍 Search processed labels from the last 12 months...' : '🔍 Search Order #, Customer Name, Postcode, or SKU...'; ?>"
                            value="<?php echo esc_attr( $server_search ); ?>"
                            style="width: 100%;" />
                 </div>
-                <button type="button" id="wcfh-search-all-btn" class="button button-primary">Search All Orders</button>
+                <button type="button" id="wcfh-search-all-btn" class="button button-primary"><?php echo $current_view === 'today_labels' ? 'Search 12 Months' : 'Search All Orders'; ?></button>
 
                 <div>
                     <label for="wcfh-filter-fulfillment" style="font-weight: 600; margin-right: 4px;">Fulfillment:</label>
@@ -4145,7 +4304,7 @@ function wcfh_render_dashboard_page() {
                 <tbody>
                     <?php if ( empty( $orders ) ) : ?>
                         <tr>
-                            <td colspan="14"><?php echo $current_view === 'today_labels' ? 'No APC labels have been processed today yet.' : 'No orders found in this view.'; ?></td>
+                            <td colspan="14"><?php echo $current_view === 'today_labels' ? ( $server_search !== '' ? 'No processed labels matched your search in the last 12 months.' : 'No APC labels have been processed in the last two weeks.' ) : 'No orders found in this view.'; ?></td>
                         </tr>
                     <?php else : ?>
                         <?php $pinned_row_no = 0; foreach ( $orders as $order ) :
@@ -4232,8 +4391,7 @@ function wcfh_render_dashboard_page() {
                                 $wc_status     = strtolower( (string) $order->get_status() );
 
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
-                                $label_date_raw     = ( $apc_consignment || $apc_order_id ) ? (string) $order->get_meta( '_apc_booked_at' ) : '';
-                                $label_date_ts      = $label_date_raw !== '' ? strtotime( $label_date_raw ) : 0;
+                                $label_date_ts      = ( $apc_consignment || $apc_order_id ) ? wcfh_processed_label_timestamp( $order ) : 0;
                         ?>
                             <tr class="wcfh-order-row<?php
                                 // Traffic light: red = selected, light amber = APC label, dark amber = + delivery note, green = completed.
@@ -4359,8 +4517,8 @@ function wcfh_render_dashboard_page() {
 
                                     <?php if ( $apc_consignment || $apc_order_id ) :
                                         $print_url = wp_nonce_url(
-                                            admin_url( 'admin-post.php?action=wcfh_download_apc_label&order_id=' . $order_id ),
-                                            'wcfh_download_label_' . $order_id
+                                            admin_url( 'admin-post.php?action=wcfh_print_batch_labels&order_ids=' . $order_id ),
+                                            'wcfh_print_batch_nonce'
                                         );
                                     ?>
                                         <span class="wcfh-apc-location-badge" style="display:inline-block; background:#f0e9ff; color:#5b2c83; padding:2px 6px; border-radius:3px; font-size:10px; margin-bottom:3px;">
@@ -4373,13 +4531,23 @@ function wcfh_render_dashboard_page() {
                                                 <?php echo esc_html( '✉ Sent to ' . $emailed_location['name'] ); ?>
                                             </span><br>
                                         <?php endif; ?>
-                                        <a href="<?php echo esc_url( $print_url ); ?>"
-                                           target="_blank"
-                                           class="button button-small"
-                                           style="background:#e6f2ff; color:#005a9c; border-color:#b3d7ff; font-weight:600; margin-bottom:3px;"
-                                           title="Download / Print Zebra PDF Label">
-                                            🖨️ Print (<?php echo esc_html( $apc_consignment ?: $apc_order_id ); ?>)
-                                        </a><br>
+                                        <?php if ( $order->get_meta( '_apc_label_printed' ) ) : ?>
+                                            <a href="<?php echo esc_url( $print_url ); ?>"
+                                               target="_blank"
+                                               class="wcfh-apc-label-printed"
+                                               style="display:inline-block; color:#1e7e34; font-weight:600; margin-bottom:3px;"
+                                               title="Reprint APC label">
+                                                APC label printed
+                                            </a><br>
+                                        <?php else : ?>
+                                            <a href="<?php echo esc_url( $print_url ); ?>"
+                                               target="_blank"
+                                               class="button button-small"
+                                               style="background:#e6f2ff; color:#005a9c; border-color:#b3d7ff; font-weight:600; margin-bottom:3px;"
+                                               title="Download / Print Zebra PDF Label">
+                                                APC label: <?php echo esc_html( $apc_consignment ?: $apc_order_id ); ?>
+                                            </a><br>
+                                        <?php endif; ?>
                                         <button type="submit" name="wcfh_dn_single" value="<?php echo esc_attr( $order_id ); ?>" formtarget="_blank" class="button button-small"
                                                 style="background:#fff8e5; color:#7a5200; border-color:#f0d58c; font-weight:600; margin-bottom:3px;"
                                                 title="Print the delivery note for this order">
@@ -4422,6 +4590,10 @@ function wcfh_render_dashboard_page() {
 
     <script>
     (function() {
+        const nextMidnight = <?php echo (int) ( ( new DateTime( 'tomorrow 00:00:00', wp_timezone() ) )->getTimestamp() * 1000 ); ?>;
+        window.setTimeout(function() {
+            window.location.reload();
+        }, Math.max(1000, nextMidnight - Date.now()));
         const selectAllCb       = document.getElementById('cb-select-all-1');
         const searchInput       = document.getElementById('wcfh-search-input');
         const fulfillmentSelect = document.getElementById('wcfh-filter-fulfillment');
@@ -4870,15 +5042,16 @@ function wcfh_render_dashboard_page() {
         if (mainForm && emailLabelsBtn) {
             mainForm.addEventListener('submit', async function(event) {
                 const submitValue = event.submitter ? event.submitter.value : '';
-                if (submitValue !== 'email_apc_labels' && submitValue !== 'preview_apc_labels') {
+                if (!['email_apc_labels', 'preview_apc_labels', 'preview_all_today_apc_labels'].includes(submitValue)) {
                     return;
                 }
                 event.preventDefault();
-                const isPreview = submitValue === 'preview_apc_labels';
+                const isPreview = submitValue === 'preview_apc_labels' || submitValue === 'preview_all_today_apc_labels';
+                const isAllToday = submitValue === 'preview_all_today_apc_labels';
 
                 const selectedIds = Array.from(mainForm.querySelectorAll('input[name="order_ids[]"]:checked'))
                     .map(function(input) { return input.value; });
-                if (selectedIds.length === 0) {
+                if (!isAllToday && selectedIds.length === 0) {
                     showAjaxNotice('error', 'Select at least one order with an active APC consignment.');
                     return;
                 }
@@ -4900,7 +5073,11 @@ function wcfh_render_dashboard_page() {
                     prepareBody.append('nonce', nonce);
                     prepareBody.append('target_location', targetLocation);
                     if (isPreview) prepareBody.append('preview', '1');
-                    prepareBody.append('order_ids', selectedIds.join(','));
+                    if (isAllToday) {
+                        prepareBody.append('all_today', '1');
+                    } else {
+                        prepareBody.append('order_ids', selectedIds.join(','));
+                    }
 
                     const prepareResponse = await fetch(ajaxUrl, {
                         method: 'POST',
@@ -4929,11 +5106,52 @@ function wcfh_render_dashboard_page() {
                     const mergedBytes = await mergedPdf.save();
                     if (isPreview) {
                         const previewUrl = URL.createObjectURL(new Blob([mergedBytes], { type: 'application/pdf' }));
-                        if (previewWin) {
-                            previewWin.location = previewUrl;
-                        } else {
-                            window.open(previewUrl, '_blank');
+                        if (!previewWin) {
+                            throw new Error('Pop-up blocked. Allow pop-ups and try again.');
                         }
+                        const markPrinted = function() {
+                            const printedBody = new URLSearchParams();
+                            printedBody.append('action', 'wcfh_mark_apc_labels_printed');
+                            printedBody.append('nonce', nonce);
+                            printedBody.append('order_ids', (prepareResult.data.order_ids || selectedIds).join(','));
+                            fetch(ajaxUrl, {
+                                method: 'POST',
+                                credentials: 'same-origin',
+                                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                                body: printedBody.toString()
+                            });
+                        };
+                        const previewDoc = previewWin.document;
+                        previewDoc.open();
+                        previewDoc.write('<!DOCTYPE html><html><head><title>APC Labels</title></head><body style="margin:0;font-family:Arial,sans-serif;background:#2c3338;"></body></html>');
+                        previewDoc.close();
+                        const toolbar = previewDoc.createElement('div');
+                        toolbar.style.cssText = 'position:sticky;top:0;z-index:10;background:#1d2327;color:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;';
+                        const title = previewDoc.createElement('strong');
+                        title.textContent = 'APC Labels Preview';
+                        const printButton = previewDoc.createElement('button');
+                        printButton.type = 'button';
+                        printButton.textContent = 'Print Labels';
+                        printButton.disabled = true;
+                        printButton.style.cssText = 'background:#2271b1;color:#fff;border:0;border-radius:4px;padding:8px 16px;font-weight:600;cursor:pointer;';
+                        const frame = previewDoc.createElement('iframe');
+                        frame.src = previewUrl;
+                        frame.title = 'APC labels PDF';
+                        frame.style.cssText = 'display:block;width:100%;height:calc(100vh - 50px);border:0;background:#fff;';
+                        frame.addEventListener('load', function() {
+                            printButton.disabled = false;
+                        }, { once: true });
+                        printButton.addEventListener('click', function() {
+                            if (frame.contentWindow) {
+                                frame.contentWindow.addEventListener('afterprint', markPrinted, { once: true });
+                                frame.contentWindow.focus();
+                                frame.contentWindow.print();
+                            }
+                        });
+                        toolbar.appendChild(title);
+                        toolbar.appendChild(printButton);
+                        previewDoc.body.appendChild(toolbar);
+                        previewDoc.body.appendChild(frame);
                         return;
                     }
                     const targetName = prepareResult.data.location_name || targetLocation;
@@ -5500,6 +5718,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
 
             $order->delete_meta_data( '_apc_label_base64' );
             $order->delete_meta_data( '_apc_label_extra' );
+            $order->delete_meta_data( '_apc_label_printed' );
             $order->delete_meta_data( '_apc_last_cancelled_consignment' );
             $all_labels   = wcfh_extract_all_labels_from_response( $data, $resp_body );
             $base64_label = ! empty( $all_labels ) ? $all_labels[0] : '';
