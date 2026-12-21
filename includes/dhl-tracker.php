@@ -906,6 +906,23 @@ add_action( 'admin_post_wcfh_dhl_notif_now', function () {
     wcfh_dhl_back( $text );
 } );
 
+add_action( 'admin_post_wcfh_dhl_check_all', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_check_all' );
+    $casa_result = wcfh_dhl_run();
+    $casa_text   = is_wp_error( $casa_result )
+        ? 'Casa Gmail error: ' . $casa_result->get_error_message()
+        : 'Checked Casa emails. New tracking emails found: ' . (int) $casa_result . '. ' . get_option( 'wcfh_dhl_last_summary', '' );
+    wcfh_dhl_log_history( 'Casa emails, combined button', $casa_text );
+
+    $notif_result = wcfh_dhl_poll_notifications();
+    $notif_text   = is_wp_error( $notif_result )
+        ? 'DHL notifications Gmail error: ' . $notif_result->get_error_message()
+        : $notif_result;
+    wcfh_dhl_log_history( 'DHL notifications, combined button', $notif_text );
+
+    wcfh_dhl_back( trim( $casa_text . ' ' . $notif_text ) );
+} );
+
 // ---- Admin actions ----
 
 add_action( 'admin_post_wcfh_dhl_save', function () {
