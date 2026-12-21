@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.36
+ * Version: 2.46.39
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.36';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.39';
 }
 
 function wcfh_get_saved_github_token() {
@@ -2433,17 +2433,7 @@ function wcfh_ajax_prepare_apc_label_email() {
         }
     }
 
-    $all_today = $is_preview && ! empty( $_POST['all_today'] );
-    if ( $all_today ) {
-        $raw_ids = implode( ',', array_map( function( $order ) {
-            return (string) $order->get_id();
-        }, wcfh_get_processed_label_orders( current_time( 'Y-m-d' ) ) ) );
-        if ( $raw_ids === '' ) {
-            wp_send_json_error( array( 'message' => 'No APC labels have been created today.' ), 400 );
-        }
-    } else {
-        $raw_ids = isset( $_POST['order_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['order_ids'] ) ) : '';
-    }
+    $raw_ids    = isset( $_POST['order_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['order_ids'] ) ) : '';
     $label_data = wcfh_get_apc_label_email_data( explode( ',', $raw_ids ) );
     if ( is_wp_error( $label_data ) ) {
         wp_send_json_error( array( 'message' => $label_data->get_error_message() ), 400 );
@@ -4169,11 +4159,6 @@ function wcfh_render_dashboard_page() {
                             ✉ Email Manifest
                         </button>
                     </div>
-                    <div class="wcfh-btn-row">
-                        <button type="submit" id="wcfh-preview-all-today-labels-btn" name="wcfh_action" value="preview_all_today_apc_labels" class="button">
-                            🖨️ Preview ALL Today's Labels
-                        </button>
-                    </div>
                     <div class="wcfh-panel-row">
                         <strong>APC manifest PDF:</strong>
                         <input type="file" name="wcfh_apc_manifest_pdf" accept="application/pdf,.pdf">
@@ -4296,6 +4281,10 @@ function wcfh_render_dashboard_page() {
                 .wcfh-orders-table td input[name^="parcel_weight"] { width:100%; min-width:0; box-sizing:border-box; padding:2px 3px; }
                 .wcfh-orders-table .wcfh-label-date-cell,
                 .wcfh-orders-table .wcfh-dhl-ship-date-cell { white-space:normal; overflow-wrap:anywhere; text-align:center; }
+                .wcfh-sort-header { padding:0 !important; }
+                .wcfh-sort-button { position:relative; display:block; width:100%; min-width:0; min-height:28px; padding:0 9px 0 2px; border:0; background:transparent; color:inherit; font:inherit; font-size:11px; font-weight:600; line-height:1.2; text-align:left; white-space:normal; overflow-wrap:anywhere; cursor:pointer; }
+                .wcfh-sort-button:focus-visible { outline:2px solid #2271b1; outline-offset:-2px; }
+                .wcfh-sort-indicator { position:absolute; top:2px; right:1px; color:#646970; font-size:9px; }
             </style>
             <?php if ( $search_capped ) : ?>
                 <p style="margin:8px 0;">Showing the first <?php echo (int) $search_cap; ?> of <?php echo (int) $search_total; ?> matches. <a href="<?php echo esc_url( add_query_arg( array( 's_order' => $server_search, 'show_all' => 1 ), $view_page_url ) ); ?>">Show all <?php echo (int) $search_total; ?></a> or refine your search.</p>
@@ -4306,19 +4295,19 @@ function wcfh_render_dashboard_page() {
                         <td id="cb" class="manage-column column-cb check-column">
                             <input id="cb-select-all-1" type="checkbox">
                         </td>
-                        <th style="width: 58px;">Order No.</th>
-                        <th style="width: 62px;">Date</th>
+                        <th class="wcfh-sort-header" style="width:35px;" data-sort-key="sortOrder"><button type="button" class="wcfh-sort-button">Order No.<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:35px;" data-sort-key="sortDate"><button type="button" class="wcfh-sort-button">Date<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th style="width: 115px;">Customer, Postcode &amp; Phone</th>
                         <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 125px;">Label Instructions</th>
-                        <th style="width: 55px;">Casafan PO</th>
-                        <th style="width: 55px;">Xero Inv #</th>
-                        <th style="width: 55px;">Casa Inv #</th>
+                        <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortPo"><button type="button" class="wcfh-sort-button">Casafan PO<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortXero"><button type="button" class="wcfh-sort-button">Xero Inv<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortCasa"><button type="button" class="wcfh-sort-button">Casa Inv<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th style="width: 38px;">Boxes</th>
                         <th style="width: 45px;">Total kg</th>
                         <th style="width: 55px;">Label Date</th>
-                        <th style="width: 58px;">DHL Ship Date</th>
-                        <th style="width: 100px;">Fulfillment Status</th>
+                        <th class="wcfh-sort-header" style="width:35px;" data-sort-key="sortDhlDate"><button type="button" class="wcfh-sort-button">DHL Ship Date<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:65px;" data-sort-key="sortFulfillment"><button type="button" class="wcfh-sort-button">Fulfillment Status<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th style="width: 135px;">Details/Actions</th>
                     </tr>
                 </thead>
@@ -4413,6 +4402,9 @@ function wcfh_render_dashboard_page() {
 
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
                                 $label_date_ts      = ( $apc_consignment || $apc_order_id ) ? wcfh_processed_label_timestamp( $order ) : 0;
+                                $casa_inv           = (string) $order->get_meta( '_wcfh_casa_invoice' );
+                                $casa_pi            = (string) $order->get_meta( '_wcfh_casa_proforma' );
+                                $casa_bo            = (string) $order->get_meta( '_wcfh_casa_backorder' );
                                 $dhl_ship_date      = (string) $order->get_meta( '_wcfh_dhl_ship_date' );
                                 if ( '' === $dhl_ship_date && '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
                                     $dhl_ship_date = wcfh_dhl_ship_date_for_number( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
@@ -4444,6 +4436,13 @@ function wcfh_render_dashboard_page() {
                                 data-skus="<?php echo esc_attr( strtolower( implode( ' ', $skus_list ) ) ); ?>"
                                 data-wc-status="<?php echo esc_attr( $wc_status ); ?>"
                                 data-label-date="<?php echo esc_attr( $label_date_ts ? wp_date( 'Y-m-d', $label_date_ts ) : '' ); ?>"
+                                data-sort-order="<?php echo esc_attr( (string) $order->get_order_number() ); ?>"
+                                data-sort-date="<?php echo esc_attr( $date_created ? $date_created->format( 'Y-m-d' ) : '' ); ?>"
+                                data-sort-po="<?php echo esc_attr( (string) $sent_po ); ?>"
+                                data-sort-xero="<?php echo esc_attr( (string) $saved_xero ); ?>"
+                                data-sort-casa="<?php echo esc_attr( $casa_inv ); ?>"
+                                data-sort-dhl-date="<?php echo esc_attr( $dhl_ship_date ); ?>"
+                                data-sort-fulfillment="<?php echo esc_attr( wcfh_get_fulfillment_statuses()[ $fulfillment_status ] ?? $fulfillment_status ); ?>"
                                 data-fulfillment-status="<?php echo esc_attr( $fulfillment_status ); ?>">
                                 <th scope="row" class="check-column">
                                     <input type="checkbox" name="order_ids[]" value="<?php echo esc_attr( $order_id ); ?>" <?php checked( in_array( (int) $order_id, $selected_ids, true ) ); ?>>
@@ -4488,7 +4487,7 @@ function wcfh_render_dashboard_page() {
                                            style="width: 100%;" />
                                 </td>
                                 <td>
-                                    <?php $casa_inv = (string) $order->get_meta( '_wcfh_casa_invoice' ); $casa_pi = (string) $order->get_meta( '_wcfh_casa_proforma' ); echo '' !== $casa_inv ? esc_html( $casa_inv ) : '—'; if ( '' !== $casa_pi ) { echo '<br><span style="font-size:11px;color:#50575e;">PI ' . esc_html( $casa_pi ) . '</span>'; } $casa_bo = (string) $order->get_meta( '_wcfh_casa_backorder' ); if ( '' !== $casa_bo ) { echo '<br><span style="font-size:11px;color:#b32d2e;">Back order: ' . esc_html( $casa_bo ) . '</span>'; } ?>
+                                    <?php echo '' !== $casa_inv ? esc_html( $casa_inv ) : '—'; if ( '' !== $casa_pi ) { echo '<br><span style="font-size:11px;color:#50575e;">PI ' . esc_html( $casa_pi ) . '</span>'; } if ( '' !== $casa_bo ) { echo '<br><span style="font-size:11px;color:#b32d2e;">Back order: ' . esc_html( $casa_bo ) . '</span>'; } ?>
                                 </td>
                                 <td>
                                     <input type="number"
@@ -4720,6 +4719,78 @@ function wcfh_render_dashboard_page() {
             }
         })();
         const orderRows         = Array.from(document.querySelectorAll('tr.wcfh-order-row'));
+        const sortHeaders       = Array.from(document.querySelectorAll('.wcfh-sort-header'));
+        const naturalCollator  = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+        let activeSortKey       = '';
+        let activeSortDirection = 'asc';
+
+        if (orderRows.length > 0) {
+            const compareDefaultRows = function(a, b) {
+                const aDhl = a.classList.contains('wcfh-st-dhl');
+                const bDhl = b.classList.contains('wcfh-st-dhl');
+                if (aDhl !== bDhl) return aDhl ? -1 : 1;
+                if (aDhl) {
+                    const aDate = a.dataset.sortDhlDate || '';
+                    const bDate = b.dataset.sortDhlDate || '';
+                    if (aDate !== bDate) {
+                        if (!aDate) return 1;
+                        if (!bDate) return -1;
+                        return naturalCollator.compare(aDate, bDate);
+                    }
+                }
+                return naturalCollator.compare(b.dataset.sortOrder || '', a.dataset.sortOrder || '');
+            };
+            const pinnedRows = orderRows.filter(function(row) { return row.classList.contains('wcfh-today-labelled'); }).sort(compareDefaultRows);
+            const regularRows = orderRows.filter(function(row) { return !row.classList.contains('wcfh-today-labelled'); }).sort(compareDefaultRows);
+            const tbody = orderRows[0].parentNode;
+            const emptyRow = tbody.querySelector('#wcfh-no-matching-rows');
+            pinnedRows.concat(regularRows).forEach(function(row) {
+                tbody.insertBefore(row, emptyRow);
+            });
+            regularRows.filter(function(row) { return row.classList.contains('wcfh-st-dhl'); }).forEach(function(row, index) {
+                row.classList.toggle('wcfh-dhl-alt', index % 2 === 1);
+            });
+        }
+
+        sortHeaders.forEach(function(header) {
+            const button = header.querySelector('.wcfh-sort-button');
+            if (!button || !orderRows.length) return;
+            button.setAttribute('aria-label', 'Sort ' + button.textContent.replace('↕', '').trim());
+            button.addEventListener('click', function() {
+                const key = header.getAttribute('data-sort-key');
+                activeSortDirection = activeSortKey === key && activeSortDirection === 'asc' ? 'desc' : 'asc';
+                activeSortKey = key;
+                const direction = activeSortDirection === 'asc' ? 1 : -1;
+                const compareRows = function(a, b) {
+                    const aValue = a.dataset[key] || '';
+                    const bValue = b.dataset[key] || '';
+                    if (!aValue && bValue) return 1;
+                    if (aValue && !bValue) return -1;
+                    return naturalCollator.compare(aValue, bValue) * direction;
+                };
+                const pinnedRows = orderRows.filter(function(row) { return row.classList.contains('wcfh-today-labelled'); }).sort(compareRows);
+                const regularRows = orderRows.filter(function(row) { return !row.classList.contains('wcfh-today-labelled'); }).sort(compareRows);
+                const sortedRows = pinnedRows.concat(regularRows);
+                const tbody = orderRows[0].parentNode;
+                const emptyRow = tbody.querySelector('#wcfh-no-matching-rows');
+                sortedRows.forEach(function(row) {
+                    tbody.insertBefore(row, emptyRow);
+                });
+                sortHeaders.forEach(function(other) {
+                    const indicator = other.querySelector('.wcfh-sort-indicator');
+                    const selected = other === header;
+                    other.setAttribute('aria-sort', selected ? (activeSortDirection === 'asc' ? 'ascending' : 'descending') : 'none');
+                    if (indicator) indicator.textContent = selected ? (activeSortDirection === 'asc' ? '▲' : '▼') : '↕';
+                });
+                sortedRows.filter(function(row) { return row.classList.contains('wcfh-st-dhl'); }).forEach(function(row, index) {
+                    row.classList.toggle('wcfh-dhl-alt', index % 2 === 1);
+                });
+                pinnedRows.forEach(function(row, index) {
+                    row.classList.toggle('wcfh-today-alt', index % 2 === 1);
+                });
+                syncSelectAllCheckbox();
+            });
+        });
 
         function syncSelectAllCheckbox() {
             if (!selectAllCb) return;
@@ -4943,6 +5014,10 @@ function wcfh_render_dashboard_page() {
             body.append('order_id', m[2]);
             body.append('field', m[1]);
             body.append('value', t.value);
+            const row = t.closest('tr');
+            if (row) {
+                row.dataset[m[1] === 'po_number' ? 'sortPo' : 'sortXero'] = t.value;
+            }
             fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body });
         });
 
@@ -5070,16 +5145,15 @@ function wcfh_render_dashboard_page() {
         if (mainForm && emailLabelsBtn) {
             mainForm.addEventListener('submit', async function(event) {
                 const submitValue = event.submitter ? event.submitter.value : '';
-                if (!['email_apc_labels', 'preview_apc_labels', 'preview_all_today_apc_labels'].includes(submitValue)) {
+                if (submitValue !== 'email_apc_labels' && submitValue !== 'preview_apc_labels') {
                     return;
                 }
                 event.preventDefault();
-                const isPreview = submitValue === 'preview_apc_labels' || submitValue === 'preview_all_today_apc_labels';
-                const isAllToday = submitValue === 'preview_all_today_apc_labels';
+                const isPreview = submitValue === 'preview_apc_labels';
 
                 const selectedIds = Array.from(mainForm.querySelectorAll('input[name="order_ids[]"]:checked'))
                     .map(function(input) { return input.value; });
-                if (!isAllToday && selectedIds.length === 0) {
+                if (selectedIds.length === 0) {
                     showAjaxNotice('error', 'Select at least one order with an active APC consignment.');
                     return;
                 }
@@ -5101,11 +5175,7 @@ function wcfh_render_dashboard_page() {
                     prepareBody.append('nonce', nonce);
                     prepareBody.append('target_location', targetLocation);
                     if (isPreview) prepareBody.append('preview', '1');
-                    if (isAllToday) {
-                        prepareBody.append('all_today', '1');
-                    } else {
-                        prepareBody.append('order_ids', selectedIds.join(','));
-                    }
+                    prepareBody.append('order_ids', selectedIds.join(','));
 
                     const prepareResponse = await fetch(ajaxUrl, {
                         method: 'POST',
