@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.39
+ * Version: 2.46.42
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.39';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.42';
 }
 
 function wcfh_get_saved_github_token() {
@@ -899,7 +899,15 @@ function wcfh_handle_force_hub_update() {
 // 2. Register Plugin Options
 add_action( 'admin_init', 'wcfh_register_settings' );
 function wcfh_register_settings() {
-    register_setting( 'wcfh_settings_group', 'wcfh_casafan_email', array( 'sanitize_callback' => 'sanitize_email', 'default' => 'casa@henleyfan.com' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_casafan_email', array( 'sanitize_callback' => function( $value ) {
+        $valid = wcfh_sanitize_casafan_email_setting( $value, 'Casafan supplier email', true );
+        return $valid !== '' ? $valid : 'casa@henleyfan.com';
+    }, 'default' => 'casa@henleyfan.com' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_casafan_standard_message', array( 'sanitize_callback' => 'sanitize_textarea_field', 'default' => "Hello Casafan Team,\n\nPlease process the following purchase order." ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_casafan_delivery_address', array( 'sanitize_callback' => 'sanitize_textarea_field', 'default' => '' ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_casafan_cc_emails', array( 'sanitize_callback' => function( $value ) {
+        return wcfh_sanitize_casafan_email_setting( $value, 'Casafan PO Cc email(s)', false );
+    }, 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_next_po_number', array( 'sanitize_callback' => 'absint', 'default' => 2952 ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_endpoint', array( 'sanitize_callback' => 'esc_url_raw', 'default' => 'https://hypaship.com/api/3.0' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_apc_username', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'peter@henleyfan.com' ) );
@@ -928,6 +936,26 @@ function wcfh_register_settings() {
     register_setting( 'wcfh_settings_group', 'wcfh_despatch_cc_emails', array( 'sanitize_callback' => 'wcfh_sanitize_email_list', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_fulfillment_admin_name', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_dn_company_web', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'www.henleyfan.com' ) );
+}
+
+function wcfh_sanitize_casafan_email_setting( $value, $label, $required ) {
+    $invalid = array();
+    $valid   = array();
+    foreach ( preg_split( '/[,;\s]+/', (string) $value, -1, PREG_SPLIT_NO_EMPTY ) as $candidate ) {
+        $email = sanitize_email( $candidate );
+        if ( $email !== '' && is_email( $email ) ) {
+            $valid[] = $email;
+        } else {
+            $invalid[] = $candidate;
+        }
+    }
+    if ( $required && empty( $valid ) ) {
+        add_settings_error( 'wcfh_settings_group', 'missing_' . sanitize_key( $label ), $label . ' must contain at least one valid email address.', 'error' );
+    }
+    if ( ! empty( $invalid ) ) {
+        add_settings_error( 'wcfh_settings_group', 'invalid_' . sanitize_key( $label ), $label . ' ignored invalid address(es): ' . implode( ', ', $invalid ) . '.', 'error' );
+    }
+    return implode( ', ', array_values( array_unique( $valid ) ) );
 }
 
 function wcfh_get_apc_location_config( $location_key = 'loc1' ) {
@@ -1283,7 +1311,31 @@ function wcfh_render_settings_page() {
             <table class="form-table">
                 <tr>
                     <th scope="row">Casafan Supplier Email</th>
-                    <td><input type="email" name="wcfh_casafan_email" value="<?php echo esc_attr( get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) ); ?>" class="regular-text" /></td>
+                    <td>
+                        <input type="text" name="wcfh_casafan_email" value="<?php echo esc_attr( get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) ); ?>" class="regular-text" />
+                        <p class="description">The primary Casafan address. Separate multiple To addresses with commas.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Casafan PO Cc Email(s)</th>
+                    <td>
+                        <input type="text" name="wcfh_casafan_cc_emails" value="<?php echo esc_attr( get_option( 'wcfh_casafan_cc_emails', '' ) ); ?>" class="regular-text" placeholder="name@example.com, other@example.com" />
+                        <p class="description">Optional. Separate additional copy recipients with commas.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Casafan Standard Message</th>
+                    <td>
+                        <textarea name="wcfh_casafan_standard_message" rows="5" class="large-text"><?php echo esc_textarea( get_option( 'wcfh_casafan_standard_message', "Hello Casafan Team,\n\nPlease process the following purchase order." ) ); ?></textarea>
+                        <p class="description">This message appears above the PO details in every Casafan purchase order email.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Default Casafan Delivery Address</th>
+                    <td>
+                        <textarea name="wcfh_casafan_delivery_address" rows="5" class="large-text"><?php echo esc_textarea( get_option( 'wcfh_casafan_delivery_address', '' ) ); ?></textarea>
+                        <p class="description">Used unless a custom delivery address is entered in the Casafan Purchase Orders panel.</p>
+                    </td>
                 </tr>
                 <tr>
                     <th scope="row">Next Sequential PO Number</th>
@@ -1772,7 +1824,13 @@ function wcfh_get_collection_email( $location ) {
             return substr( $email, 0, 60 );
         }
     }
-    return sanitize_email( (string) get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) );
+    foreach ( explode( ',', wcfh_sanitize_email_list( get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) ) ) as $candidate ) {
+        $candidate = sanitize_email( trim( $candidate ) );
+        if ( $candidate !== '' ) {
+            return $candidate;
+        }
+    }
+    return '';
 }
 
 // Helper: Build Default Delivery Instructions
@@ -3788,7 +3846,17 @@ function wcfh_render_dashboard_page() {
             $notice_message = 'Please select at least one order using the checkboxes on the left.';
             $notice_type    = 'error';
         } elseif ( $action === 'send_casafan_po' ) {
-            $notice_message = wcfh_send_casafan_po_email( $order_ids, $xero_invoices );
+            $notice_message = wcfh_send_casafan_po_email(
+                $order_ids,
+                $xero_invoices,
+                $dn_items,
+                isset( $_POST['wcfh_casafan_note'] ) ? sanitize_textarea_field( wp_unslash( $_POST['wcfh_casafan_note'] ) ) : '',
+                isset( $_POST['wcfh_casafan_custom_address'] ) ? sanitize_textarea_field( wp_unslash( $_POST['wcfh_casafan_custom_address'] ) ) : ''
+            );
+            if ( is_wp_error( $notice_message ) ) {
+                $notice_message = $notice_message->get_error_message();
+                $notice_type    = 'error';
+            }
         } elseif ( $action === 'create_apc' ) {
             $location_key = isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1';
             $notice_message = wcfh_create_apc_hypaship_labels(
@@ -4110,13 +4178,18 @@ function wcfh_render_dashboard_page() {
                 <div class="wcfh-panel">
                     <h2>1. Casafan Purchase Orders</h2>
                     <p class="wcfh-panel-desc">Email the selected orders to Casafan (next PO: <code><?php echo esc_html( $next_po ); ?></code>).</p>
-                    <div class="wcfh-panel-row">
+                    <div class="wcfh-panel-row" style="align-items:flex-start;">
+                        <label style="flex:1 1 100%;font-weight:600;">Order note
+                            <textarea name="wcfh_casafan_note" rows="2" style="display:block;width:100%;margin-top:4px;" placeholder="Optional note added below the standard Casafan message"></textarea>
+                        </label>
+                        <label style="flex:1 1 100%;font-weight:600;">Custom delivery address
+                            <textarea name="wcfh_casafan_custom_address" rows="3" style="display:block;width:100%;margin-top:4px;" placeholder="Leave blank to use the default delivery address from Settings"></textarea>
+                        </label>
                         <button type="submit" name="wcfh_action" value="send_casafan_po" class="button button-secondary">
                             ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
                         </button>
                         <?php if ( get_option( 'wcfh_dhl_refresh_token' ) ) : ?>
-                            <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_run_now&wcfh_return=hub' ), 'wcfh_dhl_run_now' ) ); ?>">🚚 Check Casa Emails Now</a>
-                            <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_notif_now&wcfh_return=hub' ), 'wcfh_dhl_notif_now' ) ); ?>">📬 Check DHL Notification emails</a>
+                            <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_check_all&wcfh_return=hub' ), 'wcfh_dhl_check_all' ) ); ?>">📬 Check Casa &amp; DHL Emails Now</a>
                             <span class="description" style="margin-left:8px;">ℹ️ Casa emails are checked automatically every hour, Mon–Fri 8am–6pm. DHL notification emails are checked at 7:00am and 9:30am daily.</span>
                             <?php echo wcfh_dhl_history_html(); ?>
                         <?php endif; ?>
@@ -4276,9 +4349,10 @@ function wcfh_render_dashboard_page() {
                 .wcfh-orders-table td input[type="text"], .wcfh-orders-table td input[type="number"], .wcfh-orders-table td textarea { font-size:12px; line-height:1.3; min-height:26px; padding:2px 5px; }
                 .wcfh-orders-table td textarea { min-height:44px; }
                 .wcfh-orders-table td .button { font-size:11px; min-height:24px; line-height:1.8; padding:0 6px; }
-                .wcfh-orders-table td input.wcfh-compact-input,
-                .wcfh-orders-table td input.wcfh-box-input,
-                .wcfh-orders-table td input[name^="parcel_weight"] { width:100%; min-width:0; box-sizing:border-box; padding:2px 3px; }
+                .wcfh-orders-table td input.wcfh-compact-input { width:100%; min-width:0; box-sizing:border-box; padding:2px 3px; }
+                .wcfh-orders-table td input.wcfh-dn-qty { width:32px !important; min-width:32px; padding:2px; }
+                .wcfh-orders-table td input.wcfh-box-input { width:34px !important; min-width:34px; padding:2px; box-sizing:border-box; }
+                .wcfh-orders-table td input[name^="parcel_weight"] { width:42px !important; min-width:42px; padding:2px; box-sizing:border-box; }
                 .wcfh-orders-table .wcfh-label-date-cell,
                 .wcfh-orders-table .wcfh-dhl-ship-date-cell { white-space:normal; overflow-wrap:anywhere; text-align:center; }
                 .wcfh-sort-header { padding:0 !important; }
@@ -4295,16 +4369,16 @@ function wcfh_render_dashboard_page() {
                         <td id="cb" class="manage-column column-cb check-column">
                             <input id="cb-select-all-1" type="checkbox">
                         </td>
-                        <th class="wcfh-sort-header" style="width:35px;" data-sort-key="sortOrder"><button type="button" class="wcfh-sort-button">Order No.<span class="wcfh-sort-indicator">↕</span></button></th>
-                        <th class="wcfh-sort-header" style="width:35px;" data-sort-key="sortDate"><button type="button" class="wcfh-sort-button">Date<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:45px;" data-sort-key="sortOrder"><button type="button" class="wcfh-sort-button">Order No.<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:42px;" data-sort-key="sortDate"><button type="button" class="wcfh-sort-button">Date<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th style="width: 115px;">Customer, Postcode &amp; Phone</th>
                         <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 125px;">Label Instructions</th>
-                        <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortPo"><button type="button" class="wcfh-sort-button">Casafan PO<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:42px;" data-sort-key="sortPo"><button type="button" class="wcfh-sort-button">Casafan PO<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortXero"><button type="button" class="wcfh-sort-button">Xero Inv<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortCasa"><button type="button" class="wcfh-sort-button">Casa Inv<span class="wcfh-sort-indicator">↕</span></button></th>
-                        <th style="width: 38px;">Boxes</th>
-                        <th style="width: 45px;">Total kg</th>
+                        <th style="width: 34px;">Boxes</th>
+                        <th style="width: 42px;">Total kg</th>
                         <th style="width: 55px;">Label Date</th>
                         <th class="wcfh-sort-header" style="width:35px;" data-sort-key="sortDhlDate"><button type="button" class="wcfh-sort-button">DHL Ship Date<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th class="wcfh-sort-header" style="width:65px;" data-sort-key="sortFulfillment"><button type="button" class="wcfh-sort-button">Fulfillment Status<span class="wcfh-sort-indicator">↕</span></button></th>
@@ -4370,7 +4444,7 @@ function wcfh_render_dashboard_page() {
                                     $note_field_html = '<textarea name="dn_item_note[' . (int) $order_id . '][' . $item_id . ']" class="wcfh-dn-note-field" style="display:none;">' . esc_textarea( $line_note ) . '</textarea>'
                                         . '<span class="wcfh-dn-note-display" style="' . ( $line_note === '' ? 'display:none;' : '' ) . 'background:#fff6d6;border-left:4px solid #e0a800;padding:4px 8px;margin-top:4px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span>' . esc_html( $line_note ) . '</span></span>';
                                     $items_html[] = sprintf(
-                                        '<label class="wcfh-dn-line%10$s" style="display:flex;align-items:flex-start;gap:6px;margin:2px 0;"><span style="flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:4px;"><span style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" %8$s> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%9$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:44px;min-height:0;height:24px;line-height:1;padding:0 4px;" aria-label="Delivery note quantity"></span>%7$s</span> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code>%11$s</span></label>',
+                                        '<label class="wcfh-dn-line%10$s" style="display:flex;align-items:flex-start;gap:6px;margin:2px 0;"><span style="flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:4px;"><span style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="wcfh-dn-include" style="flex:none;" name="dn_items[%1$d][%2$d][include]" value="1" %8$s> <input type="number" name="dn_items[%1$d][%2$d][qty]" value="%9$d" min="1" max="%3$d" data-unit-weight="%6$s" class="wcfh-dn-qty" style="flex:none;width:32px;min-height:0;height:24px;line-height:1;padding:0 2px;" aria-label="Delivery note quantity"></span>%7$s</span> <span style="min-width:0;overflow-wrap:anywhere;">%4$s <code>[%5$s]</code>%11$s</span></label>',
                                         (int) $order_id,
                                         $item_id,
                                         $qty,
@@ -5449,68 +5523,110 @@ function wcfh_render_dashboard_page() {
 }
 
 // 6. Send Sequential PO Email to Casafan
-function wcfh_send_casafan_po_email( $order_ids, $xero_invoices ) {
-    $to           = sanitize_email( get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) );
+function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items = array(), $note = '', $custom_address = '' ) {
+    $to_raw = wcfh_sanitize_email_list( get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) );
+    $to     = array_values( array_filter( array_map( 'trim', explode( ',', $to_raw ) ) ) );
+    if ( empty( $to ) ) {
+        return new WP_Error( 'wcfh_casafan_recipients_missing', 'No valid Casafan recipient email address is configured.' );
+    }
+    $cc_emails    = array_filter( array_map( 'trim', explode( ',', wcfh_sanitize_email_list( get_option( 'wcfh_casafan_cc_emails', '' ) ) ) ) );
+    $cc_emails    = array_values( array_diff( $cc_emails, $to ) );
     $po_num       = (int) get_option( 'wcfh_next_po_number', 2952 );
     $po_reference = 'Casafan PO ' . $po_num;
-
-    $subject = sprintf( '%s - Henley Fan', $po_reference );
-
-    $body  = "Hello Casafan Team,\n\n";
-    $body .= "Please process the following purchase order (" . $po_reference . "):\n";
-    $body .= "============================================================\n\n";
-
+    $subject      = sprintf( 'PO%d - Henley Fan', $po_num );
+    $message      = trim( sanitize_textarea_field( get_option( 'wcfh_casafan_standard_message', "Hello Casafan Team,\n\nPlease process the following purchase order." ) ) );
+    $address      = trim( '' !== $custom_address ? $custom_address : (string) get_option( 'wcfh_casafan_delivery_address', '' ) );
+    $rows         = array();
+    $pending      = array();
     foreach ( $order_ids as $id ) {
         $order = wc_get_order( $id );
-        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) continue;
-
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            continue;
+        }
         $xero_inv = isset( $xero_invoices[ $id ] ) ? sanitize_text_field( $xero_invoices[ $id ] ) : '';
-        if ( ! empty( $xero_inv ) ) {
-            $order->update_meta_data( '_xero_invoice_number', $xero_inv );
-        }
-
-        $body .= sprintf(
-            "WooCommerce Order: #%s | Xero Invoice: %s\n",
-            $order->get_order_number(),
-            $xero_inv ? $xero_inv : 'N/A'
-        );
-
-        foreach ( $order->get_items() as $item ) {
-            $product = $item->get_product();
+        $posted_selection = isset( $selected_items[ $id ] ) && is_array( $selected_items[ $id ] ) ? $selected_items[ $id ] : array();
+        $items            = array();
+        foreach ( $order->get_items() as $item_id => $item ) {
+            $picked = isset( $posted_selection[ $item_id ] ) && is_array( $posted_selection[ $item_id ] ) ? $posted_selection[ $item_id ] : null;
+            if ( null !== $picked && empty( $picked['include'] ) ) {
+                continue;
+            }
+            $qty     = null !== $picked ? min( (int) $item->get_quantity(), max( 1, (int) ( $picked['qty'] ?? $item->get_quantity() ) ) ) : (int) $item->get_quantity();
+            $product = is_object( $item ) && method_exists( $item, 'get_product' ) ? $item->get_product() : null;
             $sku     = $product && $product->get_sku() ? $product->get_sku() : 'NO-SKU';
-            $body   .= sprintf(
-                "  - Qty: %d | SKU: %s | Product: %s\n",
-                $item->get_quantity(),
-                $sku,
-                $item->get_name()
-            );
+            $items[] = array( 'qty' => $qty, 'sku' => $sku, 'name' => $item->get_name() );
         }
-        $body .= "\n------------------------------------------------------------\n\n";
-
-        $order->update_meta_data( '_casafan_po_number', $po_reference );
-        wcfh_advance_fulfillment_status( $order, 'placed' );
-        $order->add_order_note( sprintf( '%s emailed to %s (Xero Inv: %s).', $po_reference, $to, $xero_inv ?: 'N/A' ) );
-        $order->save();
+        if ( empty( $items ) ) {
+            continue;
+        }
+        $rows[] = array(
+            'reference' => sprintf( 'PO%d/%s', $po_num, $order->get_order_number() ),
+            'xero'      => $xero_inv,
+            'items'     => $items,
+        );
+        $pending[] = array(
+            'order' => $order,
+            'xero'  => $xero_inv,
+        );
     }
 
-    $body .= "Kind regards,\nHenley Fan Purchasing";
+    if ( empty( $rows ) ) {
+        return new WP_Error( 'wcfh_casafan_products_missing', 'None of the selected orders has a selected product to send.' );
+    }
 
-    $headers = array( 'Content-Type: text/plain; charset=UTF-8' );
-    $sent    = wp_mail( $to, $subject, $body, $headers );
+    $cell = 'border:1px solid #c8d6c9;padding:7px 9px;vertical-align:top;';
+    $body = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#222;max-width:720px">';
+    if ( '' !== $message ) {
+        $body .= '<div>' . nl2br( esc_html( $message ) ) . '</div>';
+    }
+    if ( '' !== $note ) {
+        $body .= '<div style="background:#fff6d6;border-left:4px solid #e0a800;padding:10px 14px;margin:14px 0"><strong>Order note:</strong><br>' . nl2br( esc_html( $note ) ) . '</div>';
+    }
+    if ( '' !== $address ) {
+        $body .= '<div style="margin:14px 0"><strong>Delivery address:</strong><br>' . nl2br( esc_html( $address ) ) . '</div>';
+    }
+    foreach ( $rows as $row_index => $row ) {
+        $body .= '<p style="font-size:15px;margin:' . ( $row_index ? '18px' : '14px' ) . ' 0 6px"><strong>' . esc_html( $row['reference'] ) . '</strong>' . ( '' !== $row['xero'] ? ' <span style="color:#50575e">(Xero ' . esc_html( $row['xero'] ) . ')</span>' : '' ) . '</p>';
+        $body .= '<table style="border-collapse:collapse;width:100%;font-size:13px;margin:0 0 8px"><thead><tr style="background:#e3f4e8"><th style="' . $cell . 'width:55px;text-align:left">Qty</th><th style="' . $cell . 'width:120px;text-align:left">SKU</th><th style="' . $cell . 'text-align:left">Product</th></tr></thead><tbody>';
+        foreach ( $row['items'] as $item_index => $item ) {
+            $body .= '<tr' . ( $item_index % 2 ? ' style="background:#f6faf7"' : '' ) . '><td style="' . $cell . '">' . esc_html( $item['qty'] ) . '</td><td style="' . $cell . '">' . esc_html( $item['sku'] ) . '</td><td style="' . $cell . '">' . esc_html( $item['name'] ) . '</td></tr>';
+        }
+        $body .= '</tbody></table>';
+    }
+    $body .= '<p>Kind regards,<br>Henley Fan Purchasing</p></div>';
+
+    $headers = array( 'Content-Type: text/html; charset=UTF-8' );
+    foreach ( $cc_emails as $cc_email ) {
+        $headers[] = 'Cc: ' . $cc_email;
+    }
+    $sent = wp_mail( $to, $subject, $body, $headers );
 
     if ( $sent ) {
+        foreach ( $pending as $entry ) {
+            $order = $entry['order'];
+            if ( $entry['xero'] !== '' ) {
+                $order->update_meta_data( '_xero_invoice_number', $entry['xero'] );
+            }
+            $order->update_meta_data( '_casafan_po_number', $po_reference );
+            wcfh_advance_fulfillment_status( $order, 'placed' );
+            $order->add_order_note( sprintf( '%s emailed to %s (Xero Inv: %s).', $po_reference, implode( ', ', array_merge( $to, $cc_emails ) ), $entry['xero'] ?: 'N/A' ) );
+            $order->save();
+        }
         update_option( 'wcfh_next_po_number', $po_num + 1 );
         return sprintf(
             '<strong>Success!</strong> <strong>%s</strong> emailed to %s for %d order(s). Next PO is now <strong>Casafan PO %d</strong>.',
             esc_html( $po_reference ),
-            esc_html( $to ),
-            count( $order_ids ),
+            esc_html( implode( ', ', $to ) . ( $cc_emails ? ', cc ' . implode( ', ', $cc_emails ) : '' ) ),
+            count( $rows ),
             $po_num + 1
         );
     } else {
-        return sprintf(
-            '<strong>Email Error:</strong> WordPress could not send the email to %s. Check your WordPress SMTP mail settings.',
-            esc_html( $to )
+        return new WP_Error(
+            'wcfh_casafan_send_failed',
+            sprintf(
+                'WordPress could not send the email to %s. Check your WordPress SMTP mail settings.',
+            esc_html( implode( ', ', $to ) )
+            )
         );
     }
 }
@@ -5689,7 +5805,13 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
         }
         $contact_email = sanitize_email( (string) $order->get_billing_email() );
         if ( $contact_email === '' || strlen( $contact_email ) > 60 ) {
-            $contact_email = sanitize_email( (string) get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) );
+            foreach ( explode( ',', wcfh_sanitize_email_list( get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) ) ) as $candidate ) {
+                $candidate = sanitize_email( trim( $candidate ) );
+                if ( $candidate !== '' ) {
+                    $contact_email = $candidate;
+                    break;
+                }
+            }
         }
 
         $apc_order = array(
