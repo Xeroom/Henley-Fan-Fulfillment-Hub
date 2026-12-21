@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.47
+ * Version: 2.46.54
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.47';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.54';
 }
 
 function wcfh_get_saved_github_token() {
@@ -1625,6 +1625,9 @@ function wcfh_handle_import_po_csv() {
         $updated++;
     }
     fclose( $handle );
+    if ( $updated > 0 ) {
+        delete_option( 'wcfh_casafan_po_history_backfilled' );
+    }
 
     $message = sprintf( 'Imported PO numbers for %d order(s).', $updated );
     if ( ! empty( $missing ) ) {
@@ -1786,6 +1789,9 @@ function wcfh_handle_import_po_by_xero_csv() {
         $order->add_order_note( sprintf( 'PO number %s imported from CSV (matched on Xero invoice %s).', $po, $invoice ) );
         $order->save();
         $updated++;
+    }
+    if ( $updated > 0 ) {
+        delete_option( 'wcfh_casafan_po_history_backfilled' );
     }
 
     $limit   = function( $list ) {
@@ -3846,14 +3852,40 @@ function wcfh_render_dashboard_page() {
             $notice_message = 'Please select at least one order using the checkboxes on the left.';
             $notice_type    = 'error';
         } elseif ( $action === 'send_casafan_po' ) {
-            $notice_message = wcfh_send_casafan_po_email(
-                $order_ids,
-                $xero_invoices,
-                $dn_items,
-                isset( $_POST['dn_item_note'] ) ? (array) wp_unslash( $_POST['dn_item_note'] ) : array(),
-                isset( $_POST['wcfh_casafan_note'] ) ? sanitize_textarea_field( wp_unslash( $_POST['wcfh_casafan_note'] ) ) : '',
-                isset( $_POST['wcfh_casafan_custom_address'] ) ? sanitize_textarea_field( wp_unslash( $_POST['wcfh_casafan_custom_address'] ) ) : ''
-            );
+            global $wpdb;
+            $submission_id = sanitize_text_field( wp_unslash( $_POST['wcfh_po_submission_id'] ?? '' ) );
+            if ( $submission_id === '' ) {
+                $notice_message = new WP_Error( 'wcfh_casafan_missing_submission', 'The Casafan PO submission token is missing. Reload the Hub and try again.' );
+            } elseif ( ! (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', 'wcfh_casafan_po_send_' . get_current_blog_id() ) ) ) {
+                $notice_message = new WP_Error( 'wcfh_casafan_busy', 'Another Casafan PO is being sent. Please wait a moment and try again.' );
+            } else {
+                $used_submissions = (array) get_option( 'wcfh_casafan_po_submission_ids', array() );
+                if ( in_array( $submission_id, $used_submissions, true ) ) {
+                    $notice_message = new WP_Error( 'wcfh_casafan_duplicate_submission', 'This Casafan PO request was already sent. Reload the Hub before sending another PO.' );
+                } else {
+                    $used_submissions[] = $submission_id;
+                    $claimed = update_option( 'wcfh_casafan_po_submission_ids', array_values( array_unique( $used_submissions ) ), false );
+                    if ( false === $claimed ) {
+                        $notice_message = new WP_Error( 'wcfh_casafan_claim_failed', 'The Casafan PO submission could not be safely recorded, so no email was sent. Please try again.' );
+                    } else {
+                        $notice_message = wcfh_send_casafan_po_email(
+                            $order_ids,
+                            $xero_invoices,
+                            $dn_items,
+                            isset( $_POST['dn_item_note'] ) ? (array) wp_unslash( $_POST['dn_item_note'] ) : array(),
+                            wcfh_get_posted_special_comments(),
+                            isset( $_POST['wcfh_casafan_custom_address'] ) ? sanitize_textarea_field( wp_unslash( $_POST['wcfh_casafan_custom_address'] ) ) : ''
+                        );
+                        if ( is_wp_error( $notice_message ) && ! in_array( $notice_message->get_error_code(), array( 'wcfh_casafan_history_failed', 'wcfh_casafan_counter_failed' ), true ) ) {
+                            $unclaimed = update_option( 'wcfh_casafan_po_submission_ids', array_values( array_diff( $used_submissions, array( $submission_id ) ) ), false );
+                            if ( false === $unclaimed ) {
+                                $notice_message = new WP_Error( 'wcfh_casafan_unclaim_failed', $notice_message->get_error_message() . ' The submission could not be safely unlocked; reload the Hub before retrying.' );
+                            }
+                        }
+                    }
+                }
+                $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', 'wcfh_casafan_po_send_' . get_current_blog_id() ) );
+            }
             if ( is_wp_error( $notice_message ) ) {
                 $notice_message = $notice_message->get_error_message();
                 $notice_type    = 'error';
@@ -3913,7 +3945,7 @@ function wcfh_render_dashboard_page() {
     if ( $current_view === 'all_recent' ) {
         $current_view = 'all';
     }
-    if ( ! in_array( $current_view, array( 'processing', 'all', 'today_labels' ), true ) ) {
+    if ( ! in_array( $current_view, array( 'processing', 'all', 'today_labels', 'po_history' ), true ) ) {
         $current_view = 'processing';
     }
 
@@ -3930,7 +3962,11 @@ function wcfh_render_dashboard_page() {
     }
 
     $today_labeled_orders = wcfh_get_todays_labeled_orders( '' );
-    if ( $current_view === 'today_labels' ) {
+    if ( $current_view === 'po_history' ) {
+        $orders        = array();
+        $use_index     = false;
+        $recent_orders = array();
+    } elseif ( $current_view === 'today_labels' ) {
         $label_from = $server_search !== ''
             ? current_datetime()->modify( '-12 months' )->format( 'Y-m-d' )
             : current_datetime()->modify( '-2 weeks' )->format( 'Y-m-d' );
@@ -4133,12 +4169,68 @@ function wcfh_render_dashboard_page() {
                 <a href="<?php echo esc_url( add_query_arg( 'view', 'today_labels', $base_page_url ) ); ?>"
                    class="<?php echo $current_view === 'today_labels' ? 'current' : ''; ?>">
                    Recently Processed Labels
+                </a> |
+            </li>
+            <li>
+                <a href="<?php echo esc_url( add_query_arg( 'view', 'po_history', $base_page_url ) ); ?>"
+                   class="<?php echo $current_view === 'po_history' ? 'current' : ''; ?>">
+                   Casafan Purchase Orders
                 </a>
             </li>
         </ul>
 
+        <?php if ( $current_view === 'po_history' ) : ?>
+            <div style="clear:both;padding-top:4px;">
+                <h2 style="margin:8px 0;">Casafan Purchase Orders</h2>
+                <?php $po_history = wcfh_get_casafan_po_history(); ?>
+                <?php if ( empty( $po_history ) ) : ?>
+                    <p>No Casafan purchase orders have been recorded yet.</p>
+                <?php else : ?>
+                    <table class="wp-list-table widefat fixed striped">
+                        <thead>
+                            <tr>
+                                <th style="width:125px;">Placed</th>
+                                <th style="width:95px;">PO</th>
+                                <th>Reference(s)</th>
+                                <th>Orders / Products</th>
+                                <th style="width:180px;">Recipients</th>
+                                <th style="width:180px;">Delivery Address</th>
+                                <th style="width:120px;">Sent by</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ( $po_history as $entry ) : ?>
+                                <tr>
+                                    <td><?php echo esc_html( wp_date( 'jS M Y, H:i', (int) ( $entry['placed_ts'] ?? 0 ) ) ); ?></td>
+                                    <td><strong><?php echo esc_html( $entry['po'] ?? '' ); ?></strong></td>
+                                    <td><?php echo implode( '<br>', array_map( 'esc_html', (array) ( $entry['references'] ?? array() ) ) ); ?></td>
+                                    <td>
+                                        <?php foreach ( (array) ( $entry['orders'] ?? array() ) as $history_order ) : ?>
+                                            <?php if ( ! empty( $history_order['order_url'] ) ) : ?>
+                                                <a href="<?php echo esc_url( $history_order['order_url'] ); ?>" target="_blank"><strong>#<?php echo esc_html( $history_order['order_number'] ?? '' ); ?></strong></a>
+                                            <?php else : ?>
+                                                <strong>#<?php echo esc_html( $history_order['order_number'] ?? '' ); ?></strong>
+                                            <?php endif; ?>
+                                            <div style="font-size:12px;color:#50575e;">
+                                                <?php foreach ( (array) ( $history_order['items'] ?? array() ) as $history_item ) : ?>
+                                                    <?php echo esc_html( $history_item['qty'] ?? 0 ); ?> &times; <?php echo esc_html( $history_item['sku'] ?? '' ); ?><br>
+                                                <?php endforeach; ?>
+                                            </div>
+                                        <?php endforeach; ?>
+                                    </td>
+                                    <td><?php echo esc_html( implode( ', ', array_filter( (array) ( $entry['to'] ?? array() ) ) ) ); ?><?php if ( ! empty( $entry['cc'] ) ) : ?><br><span style="font-size:12px;color:#50575e;">Cc: <?php echo esc_html( implode( ', ', (array) $entry['cc'] ) ); ?></span><?php endif; ?></td>
+                                    <td><?php echo nl2br( esc_html( $entry['address'] ?? '' ) ); ?></td>
+                                    <td><?php echo esc_html( $entry['sender'] ?? '' ); ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                <?php endif; ?>
+            </div>
+        <?php else : ?>
         <form method="post" action="<?php echo esc_url( add_query_arg( 'view', $current_view, $base_page_url ) ); ?>" id="wcfh-main-form" enctype="multipart/form-data">
             <?php wp_nonce_field( 'wcfh_bulk_action_nonce' ); ?>
+            <input type="hidden" name="wcfh_po_submission_id" value="<?php echo esc_attr( wp_generate_uuid4() ); ?>">
 
             <!-- Action Panels -->
             <style>
@@ -4180,9 +4272,6 @@ function wcfh_render_dashboard_page() {
                     <h2>1. Casafan Purchase Orders</h2>
                     <p class="wcfh-panel-desc">Email the selected orders to Casafan (next PO: <code><?php echo esc_html( $next_po ); ?></code>).</p>
                     <div class="wcfh-panel-row" style="align-items:flex-start;">
-                        <label style="flex:1 1 100%;font-weight:600;">Order note
-                            <textarea name="wcfh_casafan_note" rows="2" style="display:block;width:100%;margin-top:4px;" placeholder="Optional note added below the standard Casafan message"></textarea>
-                        </label>
                         <label style="flex:1 1 100%;font-weight:600;">Custom delivery address
                             <textarea name="wcfh_casafan_custom_address" rows="2" style="display:block;width:100%;margin-top:4px;min-height:52px;resize:vertical;" placeholder="Leave blank to use the default delivery address from Settings"></textarea>
                         </label>
@@ -4278,10 +4367,11 @@ function wcfh_render_dashboard_page() {
 
             <!-- Shared despatch email options (used by the APC Labels and Delivery Notes emails) -->
             <div class="wcfh-despatch-strip">
-                <strong>Covering email note:</strong>
-                <textarea name="wcfh_special_comments" rows="2" style="flex:1 1 480px;min-width:300px;max-width:100%;" placeholder="Special comments for despatch (added to the covering email)" aria-label="Special comments for the despatch email"></textarea>
+                <strong>Covering email note (for PO order or despatch):</strong>
+                <textarea name="wcfh_special_comments" rows="2" style="flex:1 1 480px;min-width:300px;max-width:100%;" placeholder="Special comments for the PO order or despatch (added to the covering email)" aria-label="Special comments for PO order or despatch email"></textarea>
                 <?php $cc_preview = wcfh_sanitize_email_list( get_option( 'wcfh_despatch_cc_emails', '' ) ); ?>
-                <span style="font-size:12px;color:#50575e;"><?php echo $cc_preview !== '' ? 'Copied to: ' . esc_html( $cc_preview ) : 'No copy addresses set (see Settings).'; ?></span>
+                <?php $po_cc_preview = wcfh_sanitize_email_list( get_option( 'wcfh_casafan_cc_emails', '' ) ); ?>
+                <span style="font-size:12px;color:#50575e;">PO Cc: <?php echo $po_cc_preview !== '' ? esc_html( $po_cc_preview ) : 'none'; ?> | Despatch Cc: <?php echo $cc_preview !== '' ? esc_html( $cc_preview ) : 'none'; ?>.</span>
             </div>
 
             <!-- Live Search & Filter Toolbar -->
@@ -4604,6 +4694,11 @@ function wcfh_render_dashboard_page() {
                                             ✓ <?php echo esc_html( $sent_po ); ?>
                                         </span><br>
                                     <?php endif; ?>
+                                    <?php foreach ( (array) $order->get_meta( '_wcfh_casafan_po_events' ) as $po_event ) : if ( ! empty( $po_event['po'] ) && ! empty( $po_event['placed_ts'] ) ) : ?>
+                                        <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
+                                            <?php echo esc_html( preg_replace( '/^Casafan\s+/i', '', (string) $po_event['po'] ) . ' placed ' . wp_date( 'jS M Y', (int) $po_event['placed_ts'] ) ); ?>
+                                        </span><br>
+                                    <?php endif; endforeach; ?>
                                     <?php if ( $order->get_meta( '_wcfh_manually_completed' ) ) : ?>
                                         <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:10px; margin-bottom:3px;">
                                             ✅ Completed
@@ -4689,6 +4784,7 @@ function wcfh_render_dashboard_page() {
             </table>
             </div>
         </form>
+        <?php endif; ?>
     </div>
 
     <script>
@@ -5533,6 +5629,185 @@ function wcfh_render_dashboard_page() {
     <?php
 }
 
+function wcfh_casafan_po_history_key( $po ) {
+    if ( preg_match( '/(\d+)/', (string) $po, $match ) ) {
+        return 'po:' . ltrim( $match[1], '0' );
+    }
+    return 'raw:' . strtolower( preg_replace( '/\s+/', '', trim( (string) $po ) ) );
+}
+
+function wcfh_get_casafan_po_history() {
+    global $wpdb;
+    $history       = array_values( array_filter( (array) get_option( 'wcfh_casafan_po_history', array() ), 'is_array' ) );
+    if ( get_option( 'wcfh_casafan_po_history_backfilled' ) ) {
+        usort( $history, function( $a, $b ) {
+            return (int) ( $b['placed_ts'] ?? 0 ) <=> (int) ( $a['placed_ts'] ?? 0 );
+        } );
+        return $history;
+    }
+    $lock_name = 'wcfh_casafan_po_send_' . get_current_blog_id();
+    if ( ! (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $lock_name ) ) ) {
+        usort( $history, function( $a, $b ) {
+            return (int) ( $b['placed_ts'] ?? 0 ) <=> (int) ( $a['placed_ts'] ?? 0 );
+        } );
+        return $history;
+    }
+    $history = array_values( array_filter( (array) get_option( 'wcfh_casafan_po_history', array() ), 'is_array' ) );
+    if ( get_option( 'wcfh_casafan_po_history_backfilled' ) ) {
+        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+        usort( $history, function( $a, $b ) {
+            return (int) ( $b['placed_ts'] ?? 0 ) <=> (int) ( $a['placed_ts'] ?? 0 );
+        } );
+        return $history;
+    }
+    $legacy_groups = array();
+
+    foreach ( wc_get_orders( array(
+        'type'       => 'shop_order',
+        'status'     => array_keys( wc_get_order_statuses() ),
+        'limit'      => -1,
+        'meta_key'   => '_casafan_po_number',
+        'meta_compare' => 'EXISTS',
+    ) ) as $order ) {
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+            continue;
+        }
+        $po = trim( (string) $order->get_meta( '_casafan_po_number' ) );
+        $po_key = wcfh_casafan_po_history_key( $po );
+        if ( $po === '' ) {
+            continue;
+        }
+        if ( ! isset( $legacy_groups[ $po_key ] ) ) {
+            preg_match( '/(\d+)/', $po, $po_digits );
+            $legacy_groups[ $po_key ] = array(
+                'po'         => isset( $po_digits[1] ) ? 'Casafan PO ' . $po_digits[1] : $po,
+                'placed_ts'  => 0,
+                'references' => array(),
+                'orders'     => array(),
+                'to'         => array(),
+                'cc'         => array(),
+                'address'    => '',
+                'sender'     => 'Historical WooCommerce order data',
+                'source'     => 'legacy',
+            );
+        }
+        $placed_at = (string) $order->get_meta( '_wcfh_casafan_po_placed_at' );
+        $timestamp = 0;
+        if ( $placed_at !== '' ) {
+            try {
+                $timestamp = ( new DateTime( $placed_at, wp_timezone() ) )->getTimestamp();
+            } catch ( Exception $e ) {
+                $timestamp = 0;
+            }
+        }
+        if ( ! $timestamp ) {
+            $date = $order->get_date_modified() ?: $order->get_date_created();
+            $timestamp = $date ? $date->getTimestamp() : 0;
+        }
+        $matched_event = null;
+        foreach ( (array) $order->get_meta( '_wcfh_casafan_po_events' ) as $candidate_event ) {
+            if ( is_array( $candidate_event ) && (string) ( $candidate_event['po'] ?? '' ) === $po ) {
+                $matched_event = $candidate_event;
+                break;
+            }
+        }
+        if ( ! empty( $matched_event['placed_ts'] ) ) {
+            $timestamp = (int) $matched_event['placed_ts'];
+        }
+        if ( $legacy_groups[ $po_key ]['placed_ts'] === 0 || $timestamp < $legacy_groups[ $po_key ]['placed_ts'] ) {
+            $legacy_groups[ $po_key ]['placed_ts'] = $timestamp;
+        }
+        preg_match( '/(\\d+)/', $po, $po_number_match );
+        $legacy_po_number = isset( $po_number_match[1] ) ? $po_number_match[1] : '';
+        $reference = is_array( $matched_event ) && ! empty( $matched_event['reference'] )
+            ? (string) $matched_event['reference']
+            : 'PO' . $legacy_po_number . '/' . $order->get_order_number();
+        $legacy_groups[ $po_key ]['references'][] = $reference;
+        $items = is_array( $matched_event ) && is_array( $matched_event['items'] ?? null ) ? $matched_event['items'] : array();
+        if ( empty( $items ) ) {
+            foreach ( $order->get_items() as $item ) {
+                $product = is_object( $item ) && method_exists( $item, 'get_product' ) ? $item->get_product() : null;
+                $items[] = array(
+                    'qty' => (int) $item->get_quantity(),
+                    'sku' => $product && $product->get_sku() ? $product->get_sku() : 'NO-SKU',
+                );
+            }
+        }
+        $legacy_groups[ $po_key ]['orders'][] = array(
+            'order_id'     => (int) $order->get_id(),
+            'order_number' => (string) $order->get_order_number(),
+            'order_url'    => method_exists( $order, 'get_edit_order_url' ) ? $order->get_edit_order_url() : '',
+            'items'        => $items,
+        );
+    }
+
+    $history_before_reconcile = wp_json_encode( $history );
+    $history_by_po = array();
+    foreach ( $history as $entry ) {
+        $po_key = wcfh_casafan_po_history_key( $entry['po'] ?? '' );
+        if ( ! isset( $history_by_po[ $po_key ] ) ) {
+            $history_by_po[ $po_key ] = $entry;
+            continue;
+        }
+        $current = $history_by_po[ $po_key ];
+        $primary = ( $current['source'] ?? 'legacy' ) === 'email' ? $current : ( ( $entry['source'] ?? 'legacy' ) === 'email' ? $entry : $current );
+        $secondary = $primary === $current ? $entry : $current;
+        $primary['orders'] = array_values( array_filter( (array) ( $primary['orders'] ?? array() ), 'is_array' ) );
+        $order_ids = array_fill_keys( array_filter( array_map( function( $item ) {
+            return (int) ( $item['order_id'] ?? 0 );
+        }, $primary['orders'] ) ), true );
+        foreach ( (array) ( $secondary['orders'] ?? array() ) as $history_order ) {
+            if ( ! isset( $order_ids[ (int) ( $history_order['order_id'] ?? 0 ) ] ) ) {
+                $primary['orders'][] = $history_order;
+            }
+        }
+        $primary['references'] = array_values( array_unique( array_merge(
+            array_filter( (array) ( $primary['references'] ?? array() ) ),
+            array_filter( (array) ( $secondary['references'] ?? array() ) )
+        ) ) );
+        $primary['placed_ts'] = min(
+            (int) ( $primary['placed_ts'] ?? 0 ) ?: PHP_INT_MAX,
+            (int) ( $secondary['placed_ts'] ?? 0 ) ?: PHP_INT_MAX
+        );
+        if ( $primary['placed_ts'] === PHP_INT_MAX ) {
+            $primary['placed_ts'] = 0;
+        }
+        $primary['source'] = in_array( 'email', array( $current['source'] ?? 'legacy', $entry['source'] ?? 'legacy' ), true ) ? 'email' : 'legacy';
+        $history_by_po[ $po_key ] = $primary;
+    }
+    foreach ( $legacy_groups as $po_key => $legacy ) {
+        if ( ! isset( $history_by_po[ $po_key ] ) ) {
+            $history_by_po[ $po_key ] = $legacy;
+            continue;
+        }
+        if ( ( $history_by_po[ $po_key ]['source'] ?? 'legacy' ) !== 'email' ) {
+            $history_by_po[ $po_key ] = $legacy;
+            continue;
+        }
+        $existing_order_ids = array_fill_keys( array_filter( array_map( function( $item ) {
+            return (int) ( $item['order_id'] ?? 0 );
+        }, (array) $history_by_po[ $po_key ]['orders'] ) ), true );
+        foreach ( (array) $legacy['orders'] as $legacy_order ) {
+            if ( ! isset( $existing_order_ids[ (int) ( $legacy_order['order_id'] ?? 0 ) ] ) ) {
+                $history_by_po[ $po_key ]['orders'][] = $legacy_order;
+                $history_by_po[ $po_key ]['references'][] = $legacy['references'][ array_search( $legacy_order, $legacy['orders'], true ) ] ?? '';
+            }
+        }
+        $history_by_po[ $po_key ]['references'] = array_values( array_filter( array_unique( $history_by_po[ $po_key ]['references'] ) ) );
+    }
+    $history = array_values( $history_by_po );
+    usort( $history, function( $a, $b ) {
+        return (int) ( $b['placed_ts'] ?? 0 ) <=> (int) ( $a['placed_ts'] ?? 0 );
+    } );
+    if ( wp_json_encode( $history ) !== $history_before_reconcile && false === update_option( 'wcfh_casafan_po_history', $history, false ) ) {
+        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+        return $history;
+    }
+    update_option( 'wcfh_casafan_po_history_backfilled', '1', false );
+    $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+    return $history;
+}
+
 // 6. Send Sequential PO Email to Casafan
 function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items = array(), $posted_notes = array(), $note = '', $custom_address = '' ) {
     $to_raw = wcfh_sanitize_email_list( get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) );
@@ -5579,8 +5854,9 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
         if ( empty( $items ) ) {
             continue;
         }
+        $customer_last_name = trim( (string) ( $order->get_shipping_last_name() ?: $order->get_billing_last_name() ) );
         $rows[] = array(
-            'reference' => sprintf( 'PO%d/%s', $po_num, $order->get_order_number() ),
+            'reference' => sprintf( 'PO%d/%s/%s', $po_num, $order->get_order_number(), $customer_last_name !== '' ? $customer_last_name : 'Unknown' ),
             'xero'      => $xero_inv,
             'items'     => $items,
         );
@@ -5599,41 +5875,91 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
     if ( '' !== $message ) {
         $body .= '<div>' . nl2br( esc_html( $message ) ) . '</div>';
     }
+    $body .= '<div style="border:2px solid #8bb596;border-radius:4px;padding:14px 16px;margin:16px 0;background:#fff;">';
+    $references = array_map( function( $row ) {
+        return $row['reference'];
+    }, $rows );
+    $body .= '<p style="font-size:18px;margin:0 0 14px"><strong>Our ref: ' . esc_html( implode( ' / ', $references ) ) . '</strong></p>';
     if ( '' !== $note ) {
         $body .= '<div style="background:#fff6d6;border-left:4px solid #e0a800;padding:10px 14px;margin:14px 0"><strong>Order note:</strong><br>' . nl2br( esc_html( $note ) ) . '</div>';
     }
-    foreach ( $rows as $row_index => $row ) {
-        $body .= '<p style="font-size:18px;margin:' . ( $row_index ? '20px' : '16px' ) . ' 0 7px"><strong>Ref: ' . esc_html( $row['reference'] ) . '</strong></p>';
+    foreach ( $rows as $row ) {
         $body .= '<table style="border-collapse:collapse;width:100%;font-size:13px;margin:0 0 8px"><thead><tr style="background:#e3f4e8"><th style="' . $cell . 'width:55px;text-align:left">Qty</th><th style="' . $cell . 'width:120px;text-align:left">SKU</th><th style="' . $cell . 'text-align:left">Product</th></tr></thead><tbody>';
         foreach ( $row['items'] as $item_index => $item ) {
-            $product_note = $item['note'] !== '' ? '<br><span style="display:block;margin-top:4px;color:#50575e;font-size:12px;"><strong>Note:</strong> ' . nl2br( esc_html( $item['note'] ) ) . '</span>' : '';
+            $product_note = $item['note'] !== '' ? '<div style="display:block;margin-top:6px;background:#fff2a8;border:1px solid #e0c34b;border-radius:3px;padding:6px 8px;color:#3c2f00;font-size:14px;font-weight:600;line-height:1.4;"><strong>Note:</strong> ' . nl2br( esc_html( $item['note'] ) ) . '</div>' : '';
             $body .= '<tr' . ( $item_index % 2 ? ' style="background:#f6faf7"' : '' ) . '><td style="' . $cell . '">' . esc_html( $item['qty'] ) . '</td><td style="' . $cell . '">' . esc_html( $item['sku'] ) . '</td><td style="' . $cell . '">' . esc_html( $item['name'] ) . $product_note . '</td></tr>';
         }
         $body .= '</tbody></table>';
     }
     if ( '' !== $address ) {
-        $body .= '<div style="background:#eaf7ed;border-left:4px solid #1e8e3e;padding:10px 14px;margin:16px 0"><strong>Delivery address:</strong><br>' . nl2br( esc_html( $address ) ) . '</div>';
+        $body .= '<div style="background:#eaf7ed;border-left:4px solid #1e8e3e;padding:10px 14px;margin:16px 0;color:#222;text-decoration:none"><strong>Delivery address:</strong><br><span style="color:#222;text-decoration:none">' . nl2br( esc_html( $address ) ) . '</span></div>';
     }
-    $body .= '<p>Kind regards,<br><strong>' . esc_html( $admin_name !== '' ? $admin_name : 'Henley Fan Purchasing' ) . '</strong></p></div>';
+    $body .= '</div><p>Kind regards,<br><strong>' . esc_html( $admin_name !== '' ? $admin_name : 'Henley Fan Purchasing' ) . '</strong></p></div>';
 
     $headers = array( 'Content-Type: text/html; charset=UTF-8' );
     foreach ( $cc_emails as $cc_email ) {
         $headers[] = 'Cc: ' . $cc_email;
     }
+    if ( false === update_option( 'wcfh_next_po_number', $po_num + 1 ) ) {
+        return new WP_Error( 'wcfh_casafan_counter_failed', 'The next Casafan PO number could not be reserved, so no email was sent. Please try again.' );
+    }
     $sent = wp_mail( $to, $subject, $body, $headers );
+    if ( ! $sent ) {
+        $current_next = (int) get_option( 'wcfh_next_po_number', 0 );
+        if ( $current_next === $po_num + 1 && false === update_option( 'wcfh_next_po_number', $po_num ) ) {
+            return new WP_Error( 'wcfh_casafan_counter_failed', 'The email was not sent and the PO reservation could not be rolled back. Do not resend until the PO counter is checked in Settings.' );
+        }
+    }
 
     if ( $sent ) {
-        foreach ( $pending as $entry ) {
+        $history_order_ids = array();
+        foreach ( $pending as $index => $entry ) {
             $order = $entry['order'];
             if ( $entry['xero'] !== '' ) {
                 $order->update_meta_data( '_xero_invoice_number', $entry['xero'] );
             }
             $order->update_meta_data( '_casafan_po_number', $po_reference );
+            $order->update_meta_data( '_wcfh_casafan_po_placed_at', current_time( 'mysql' ) );
+            $po_events = (array) $order->get_meta( '_wcfh_casafan_po_events' );
+            $po_events[] = array(
+                'po'        => $po_reference,
+                'placed_ts' => time(),
+                'reference' => $rows[ $index ]['reference'] ?? '',
+                'items'     => $rows[ $index ]['items'] ?? array(),
+            );
+            $order->update_meta_data( '_wcfh_casafan_po_events', $po_events );
             wcfh_advance_fulfillment_status( $order, 'placed' );
             $order->add_order_note( sprintf( '%s emailed to %s (Xero Inv: %s).', $po_reference, implode( ', ', array_merge( $to, $cc_emails ) ), $entry['xero'] ?: 'N/A' ) );
             $order->save();
+            $history_order_ids[] = (int) $order->get_id();
         }
-        update_option( 'wcfh_next_po_number', $po_num + 1 );
+        $history_orders = array();
+        foreach ( $rows as $index => $row ) {
+            $history_orders[] = array(
+                'order_id'     => $history_order_ids[ $index ] ?? 0,
+                'order_number' => preg_match( '/^PO\\d+\\/([^\\/]+)/', $row['reference'], $ref_match ) ? $ref_match[1] : '',
+                'order_url'    => isset( $pending[ $index ]['order'] ) && method_exists( $pending[ $index ]['order'], 'get_edit_order_url' ) ? $pending[ $index ]['order']->get_edit_order_url() : '',
+                'items'        => $row['items'],
+            );
+        }
+        $history = (array) get_option( 'wcfh_casafan_po_history', array() );
+        $history[] = array(
+            'po'          => $po_reference,
+            'placed_ts'   => time(),
+            'references'  => array_column( $rows, 'reference' ),
+            'orders'      => $history_orders,
+            'to'          => $to,
+            'cc'          => $cc_emails,
+            'address'     => $address,
+            'note'        => $note,
+            'sender'      => $admin_name !== '' ? $admin_name : wp_get_current_user()->display_name,
+            'subject'     => $subject,
+            'source'      => 'email',
+        );
+        if ( false === update_option( 'wcfh_casafan_po_history', array_values( array_filter( $history, 'is_array' ) ), false ) ) {
+            delete_option( 'wcfh_casafan_po_history_backfilled' );
+            return new WP_Error( 'wcfh_casafan_history_failed', 'The Casafan PO email was sent, but its history record could not be saved. Do not resend it; open the PO history tab to rebuild it from the WooCommerce orders.' );
+        }
         return sprintf(
             '<strong>Success!</strong> <strong>%s</strong> emailed to %s for %d order(s). Next PO is now <strong>Casafan PO %d</strong>.',
             esc_html( $po_reference ),
