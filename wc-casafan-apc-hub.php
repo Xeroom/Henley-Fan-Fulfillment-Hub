@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.55
+ * Version: 2.46.56
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.55';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.56';
 }
 
 function wcfh_get_saved_github_token() {
@@ -904,6 +904,7 @@ function wcfh_register_settings() {
         return $valid !== '' ? $valid : 'casa@henleyfan.com';
     }, 'default' => 'casa@henleyfan.com' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_casafan_standard_message', array( 'sanitize_callback' => 'sanitize_textarea_field', 'default' => "Hello Casafan Team,\n\nPlease process the following purchase order." ) );
+    register_setting( 'wcfh_settings_group', 'wcfh_casafan_email_footer', array( 'sanitize_callback' => 'sanitize_textarea_field', 'default' => 'This e-mail including any attachments is confidential and may be legally privileged. It is intended solely for the use of the individual to whom it is addressed. If you are not the intended recipient, be advised that you have received this e-mail in error and that any use, dissemination, forwarding, printing or copying of this e-mail is strictly prohibited. All our quotes/proformas are valid for 30 days only and subject to our standard terms and conditions which are available on request.' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_casafan_delivery_address', array( 'sanitize_callback' => 'sanitize_textarea_field', 'default' => '' ) );
     register_setting( 'wcfh_settings_group', 'wcfh_casafan_cc_emails', array( 'sanitize_callback' => function( $value ) {
         return wcfh_sanitize_casafan_email_setting( $value, 'Casafan PO Cc email(s)', false );
@@ -1328,6 +1329,12 @@ function wcfh_render_settings_page() {
                     <td>
                         <textarea name="wcfh_casafan_standard_message" rows="5" class="large-text"><?php echo esc_textarea( get_option( 'wcfh_casafan_standard_message', "Hello Casafan Team,\n\nPlease process the following purchase order." ) ); ?></textarea>
                         <p class="description">This message appears above the PO details in every Casafan purchase order email.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Casafan Email Footer</th>
+                    <td>
+                        <textarea name="wcfh_casafan_email_footer" rows="5" class="large-text"><?php echo esc_textarea( get_option( 'wcfh_casafan_email_footer', 'This e-mail including any attachments is confidential and may be legally privileged. It is intended solely for the use of the individual to whom it is addressed. If you are not the intended recipient, be advised that you have received this e-mail in error and that any use, dissemination, forwarding, printing or copying of this e-mail is strictly prohibited. All our quotes/proformas are valid for 30 days only and subject to our standard terms and conditions which are available on request.' ) ); ?></textarea>
                     </td>
                 </tr>
                 <tr>
@@ -5891,29 +5898,29 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
         }
         $body .= '</tbody></table>';
     }
-    if ( '' !== $address ) {
-        $address_html = nl2br( esc_html( $address ) );
-        $address_html = '<div class="wcfh-po-address" style="color:#222;text-decoration:none!important">' . $address_html . '</div>';
-        $body .= '<style>.wcfh-po-address,.wcfh-po-address a,.wcfh-po-address span{color:#222!important;text-decoration:none!important;text-decoration-line:none!important}</style>';
-        $body .= '<div style="background:#eaf7ed;border-left:4px solid #1e8e3e;padding:10px 14px;margin:16px 0;color:#222;text-decoration:none!important"><strong style="color:#222;text-decoration:none!important">Delivery address:</strong><br>' . $address_html . '</div>';
+    $bill_name  = trim( (string) get_option( 'wcfh_dn_company_name', 'The Henley Fan Company Ltd' ) );
+    $bill_addr  = trim( (string) get_option( 'wcfh_dn_company_address', "Unit 1, 22 Harrison Close\nTwyford, Berkshire, RG10 0LL" ) );
+    $bill_phone = trim( (string) get_option( 'wcfh_dn_company_phone', '01256 636 509' ) );
+    // Always show the delivery and billing details together.
+    {
+        $address_lines = '' !== $address ? preg_split( '/\r\n|\r|\n/', $address ) : array();
+        $address_html  = implode( '<br>', array_map( function( $line ) {
+            $characters = preg_split( '//u', $line, -1, PREG_SPLIT_NO_EMPTY );
+            return implode( '<span aria-hidden="true" style="font-size:0;line-height:0">&#8203;</span>', array_map( 'esc_html', $characters ) );
+        }, $address_lines ) );
+        $address_html = '<div class="wcfh-po-address" style="color:#222;text-decoration:none!important">' . ( '' !== $address ? $address_html : 'Not specified' ) . '</div>';
+        $body .= '<table role="presentation" style="border-collapse:collapse;width:100%;margin:16px 0;background:#eaf7ed;"><tr>';
+        $body .= '<td style="width:50%;padding:10px 14px;border-left:4px solid #1e8e3e;vertical-align:top;color:#222;text-decoration:none!important"><strong style="color:#222;text-decoration:none!important">Deliver to:</strong><br>' . $address_html . '</td>';
+        $body .= '<td style="width:50%;padding:10px 14px;border-left:1px solid #b9d6c1;vertical-align:top;color:#222"><strong>Bill to:</strong><br>' . esc_html( $bill_name !== '' ? $bill_name : 'Not specified' ) . ( $bill_addr !== '' ? '<br>' . nl2br( esc_html( $bill_addr ) ) : '' ) . ( $bill_phone !== '' ? '<br>Tel: ' . esc_html( $bill_phone ) : '' ) . '</td>';
+        $body .= '</tr></table>';
     }
     $sender_name  = $admin_name !== '' ? $admin_name : 'Henley Fan Purchasing';
-    $company_name = trim( (string) get_option( 'wcfh_dn_company_name', 'The Henley Fan Company Ltd' ) );
-    $company_addr = trim( (string) get_option( 'wcfh_dn_company_address', "Unit 1, 22 Harrison Close\nTwyford, Berkshire, RG10 0LL" ) );
-    $company_phone = trim( (string) get_option( 'wcfh_dn_company_phone', '01256 636 509' ) );
-    $company_web   = trim( (string) get_option( 'wcfh_dn_company_web', 'www.henleyfan.com' ) );
-    $web_url       = preg_match( '/^https?:\\/\\//i', $company_web ) ? $company_web : 'https://' . $company_web;
     $body .= '</div><p>Kind regards,<br><strong>' . esc_html( $sender_name ) . '</strong></p>';
-    $body .= '<div style="margin-top:12px;color:#50575e;font-size:12px;line-height:1.45;">';
-    $body .= esc_html( $sender_name ) . '<br>UK Manager<br>' . esc_html( $company_name ) . '<br>' . nl2br( esc_html( $company_addr ) );
-    if ( $company_phone !== '' ) {
-        $body .= '<br>Phone: ' . esc_html( $company_phone );
-    }
-    if ( $company_web !== '' ) {
-        $body .= '<br><a href="' . esc_url( $web_url ) . '" style="color:#0563c1;">' . esc_html( $company_web ) . '</a>';
+    $footer = trim( (string) get_option( 'wcfh_casafan_email_footer', '' ) );
+    if ( '' !== $footer ) {
+        $body .= '<div style="margin-top:14px;color:#50575e;font-size:10px;line-height:1.45;">' . nl2br( esc_html( $footer ) ) . '</div>';
     }
     $body .= '</div>';
-    $body .= '<div style="margin-top:14px;color:#50575e;font-size:10px;line-height:1.45;">This e-mail including any attachments is confidential and may be legally privileged. It is intended solely for the use of the individual to whom it is addressed. If you are not the intended recipient, be advised that you have received this e-mail in error and that any use, dissemination, forwarding, printing or copying of this e-mail is strictly prohibited. All our quotes/proformas are valid for 30 days only and subject to our standard terms and conditions which are available on request.</div></div>';
 
     $headers = array( 'Content-Type: text/html; charset=UTF-8' );
     foreach ( $cc_emails as $cc_email ) {
