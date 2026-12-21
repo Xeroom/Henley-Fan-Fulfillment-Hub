@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.33
+ * Version: 2.46.36
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.33';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.36';
 }
 
 function wcfh_get_saved_github_token() {
@@ -4104,6 +4104,7 @@ function wcfh_render_dashboard_page() {
                 .wcfh-today-labelled.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-today-alt > td { background:#f9cbc8 !important; }
                 .wcfh-today-labelled > th.check-column { box-shadow:inset 4px 0 0 #d93025; }
                 .wcfh-order-row.wcfh-st-dhl > th, .wcfh-order-row.wcfh-st-dhl > td { background:#dbeafe !important; }
+                .wcfh-order-row.wcfh-st-dhl.wcfh-dhl-alt > th, .wcfh-order-row.wcfh-st-dhl.wcfh-dhl-alt > td { background:#bfdbfe !important; }
                 .wcfh-order-row.wcfh-st-today > th, .wcfh-order-row.wcfh-st-today > td { background:#e9d5ff !important; }
                 .wcfh-order-row.wcfh-st-today > th.check-column { box-shadow:inset 4px 0 0 #7e22ce; }
                 .wcfh-order-row.wcfh-st-dhl > th.check-column { box-shadow:inset 4px 0 0 #2563eb; }
@@ -4290,6 +4291,11 @@ function wcfh_render_dashboard_page() {
                 .wcfh-orders-table td input[type="text"], .wcfh-orders-table td input[type="number"], .wcfh-orders-table td textarea { font-size:12px; line-height:1.3; min-height:26px; padding:2px 5px; }
                 .wcfh-orders-table td textarea { min-height:44px; }
                 .wcfh-orders-table td .button { font-size:11px; min-height:24px; line-height:1.8; padding:0 6px; }
+                .wcfh-orders-table td input.wcfh-compact-input,
+                .wcfh-orders-table td input.wcfh-box-input,
+                .wcfh-orders-table td input[name^="parcel_weight"] { width:100%; min-width:0; box-sizing:border-box; padding:2px 3px; }
+                .wcfh-orders-table .wcfh-label-date-cell,
+                .wcfh-orders-table .wcfh-dhl-ship-date-cell { white-space:normal; overflow-wrap:anywhere; text-align:center; }
             </style>
             <?php if ( $search_capped ) : ?>
                 <p style="margin:8px 0;">Showing the first <?php echo (int) $search_cap; ?> of <?php echo (int) $search_total; ?> matches. <a href="<?php echo esc_url( add_query_arg( array( 's_order' => $server_search, 'show_all' => 1 ), $view_page_url ) ); ?>">Show all <?php echo (int) $search_total; ?></a> or refine your search.</p>
@@ -4305,12 +4311,13 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 115px;">Customer, Postcode &amp; Phone</th>
                         <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 125px;">Label Instructions</th>
-                        <th style="width: 75px;">Casafan PO</th>
-                        <th style="width: 75px;">Xero Inv #</th>
-                        <th style="width: 80px;">Casa Inv #</th>
-                        <th style="width: 45px;">Boxes</th>
-                        <th style="width: 52px;">Total kg</th>
-                        <th style="width: 62px;">Label Date</th>
+                        <th style="width: 55px;">Casafan PO</th>
+                        <th style="width: 55px;">Xero Inv #</th>
+                        <th style="width: 55px;">Casa Inv #</th>
+                        <th style="width: 38px;">Boxes</th>
+                        <th style="width: 45px;">Total kg</th>
+                        <th style="width: 55px;">Label Date</th>
+                        <th style="width: 58px;">DHL Ship Date</th>
                         <th style="width: 100px;">Fulfillment Status</th>
                         <th style="width: 135px;">Details/Actions</th>
                     </tr>
@@ -4318,10 +4325,10 @@ function wcfh_render_dashboard_page() {
                 <tbody>
                     <?php if ( empty( $orders ) ) : ?>
                         <tr>
-                            <td colspan="14"><?php echo $current_view === 'today_labels' ? ( $server_search !== '' ? 'No processed labels matched your search in the last 12 months.' : 'No APC labels have been processed in the last two weeks.' ) : 'No orders found in this view.'; ?></td>
+                            <td colspan="15"><?php echo $current_view === 'today_labels' ? ( $server_search !== '' ? 'No processed labels matched your search in the last 12 months.' : 'No APC labels have been processed in the last two weeks.' ) : 'No orders found in this view.'; ?></td>
                         </tr>
                     <?php else : ?>
-                        <?php $pinned_row_no = 0; foreach ( $orders as $order ) :
+                        <?php $pinned_row_no = 0; $dhl_row_no = 0; foreach ( $orders as $order ) :
                             ob_start();
                             try {
                                 if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) || ! method_exists( $order, 'get_edit_order_url' ) ) {
@@ -4406,6 +4413,10 @@ function wcfh_render_dashboard_page() {
 
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
                                 $label_date_ts      = ( $apc_consignment || $apc_order_id ) ? wcfh_processed_label_timestamp( $order ) : 0;
+                                $dhl_ship_date      = (string) $order->get_meta( '_wcfh_dhl_ship_date' );
+                                if ( '' === $dhl_ship_date && '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
+                                    $dhl_ship_date = wcfh_dhl_ship_date_for_number( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+                                }
                         ?>
                             <tr class="wcfh-order-row<?php
                                 // Traffic light: red = selected, light amber = APC label, dark amber = + delivery note, green = completed.
@@ -4415,7 +4426,7 @@ function wcfh_render_dashboard_page() {
                                 } elseif ( $wc_status === 'completed' ) {
                                     echo ' wcfh-st-done';
                                 } elseif ( 'dhl_shipped' === $fulfillment_status || '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
-                                    echo ' wcfh-st-dhl';
+                                    echo ' wcfh-st-dhl' . ( ( $dhl_row_no++ % 2 ) ? ' wcfh-dhl-alt' : '' );
                                 } elseif ( ( $apc_consignment || $apc_order_id ) && $dn_sent_to ) {
                                     echo ' wcfh-st-dn';
                                 } elseif ( $apc_consignment || $apc_order_id ) {
@@ -4463,6 +4474,7 @@ function wcfh_render_dashboard_page() {
                                 <td>
                                     <input type="text"
                                            name="po_number[<?php echo esc_attr( $order_id ); ?>]"
+                                           class="wcfh-compact-input"
                                            value="<?php echo esc_attr( $sent_po ); ?>"
                                            placeholder="e.g. 2952"
                                            style="width: 100%;" />
@@ -4470,6 +4482,7 @@ function wcfh_render_dashboard_page() {
                                 <td>
                                     <input type="text"
                                            name="xero_invoice[<?php echo esc_attr( $order_id ); ?>]"
+                                           class="wcfh-compact-input"
                                            value="<?php echo esc_attr( $saved_xero ); ?>"
                                            placeholder="e.g. 6534"
                                            style="width: 100%;" />
@@ -4500,6 +4513,7 @@ function wcfh_render_dashboard_page() {
                                            title="Total shipment weight in kg (defaults to 8kg per item)" />
                                 </td>
                                 <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M y', $label_date_ts ) ) : '—'; ?></td>
+                                <td class="wcfh-dhl-ship-date-cell"><?php $dhl_ship_dt = DateTime::createFromFormat( '!Y-m-d', $dhl_ship_date, wp_timezone() ); echo $dhl_ship_dt ? esc_html( $dhl_ship_dt->format( 'd M y' ) ) : '—'; ?></td>
                                 <td class="wcfh-fulfillment-flag-cell">
                                     <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
                                     <?php if ( $delivery_tag ) : ?><br><span class="wcfh-delivery-tag" style="display:inline-block;margin-top:4px;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span><?php endif; ?>
@@ -4589,11 +4603,11 @@ function wcfh_render_dashboard_page() {
                             } catch ( Throwable $row_err ) {
                                 ob_end_clean();
                                 // Show the failed order instead of silently dropping it from the list.
-                                echo '<tr class="wcfh-row-error"><td colspan="14" style="background:#fcf0f1;">Order <a href="' . esc_url( is_object( $order ) && method_exists( $order, 'get_edit_order_url' ) ? $order->get_edit_order_url() : '#' ) . '">#' . esc_html( is_object( $order ) && method_exists( $order, 'get_order_number' ) ? $order->get_order_number() : '?' ) . '</a> could not be displayed: ' . esc_html( $row_err->getMessage() ) . '</td></tr>';
+                                echo '<tr class="wcfh-row-error"><td colspan="15" style="background:#fcf0f1;">Order <a href="' . esc_url( is_object( $order ) && method_exists( $order, 'get_edit_order_url' ) ? $order->get_edit_order_url() : '#' ) . '">#' . esc_html( is_object( $order ) && method_exists( $order, 'get_order_number' ) ? $order->get_order_number() : '?' ) . '</a> could not be displayed: ' . esc_html( $row_err->getMessage() ) . '</td></tr>';
                             }
                         endforeach; ?>
                         <tr id="wcfh-no-matching-rows" style="display: none;">
-                            <td colspan="14">No orders match the current search or status filters.</td>
+                            <td colspan="15">No orders match the current search or status filters.</td>
                         </tr>
                     <?php endif; ?>
                 </tbody>
