@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.56
+ * Version: 2.46.57
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.56';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.57';
 }
 
 function wcfh_get_saved_github_token() {
@@ -5900,6 +5900,7 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
     }
     $bill_name  = trim( (string) get_option( 'wcfh_dn_company_name', 'The Henley Fan Company Ltd' ) );
     $bill_addr  = trim( (string) get_option( 'wcfh_dn_company_address', "Unit 1, 22 Harrison Close\nTwyford, Berkshire, RG10 0LL" ) );
+    $bill_addr  = preg_replace( '/^Unit\s+1,\s*/i', '', $bill_addr );
     $bill_phone = trim( (string) get_option( 'wcfh_dn_company_phone', '01256 636 509' ) );
     // Always show the delivery and billing details together.
     {
@@ -5911,7 +5912,14 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
         $address_html = '<div class="wcfh-po-address" style="color:#222;text-decoration:none!important">' . ( '' !== $address ? $address_html : 'Not specified' ) . '</div>';
         $body .= '<table role="presentation" style="border-collapse:collapse;width:100%;margin:16px 0;background:#eaf7ed;"><tr>';
         $body .= '<td style="width:50%;padding:10px 14px;border-left:4px solid #1e8e3e;vertical-align:top;color:#222;text-decoration:none!important"><strong style="color:#222;text-decoration:none!important">Deliver to:</strong><br>' . $address_html . '</td>';
-        $body .= '<td style="width:50%;padding:10px 14px;border-left:1px solid #b9d6c1;vertical-align:top;color:#222"><strong>Bill to:</strong><br>' . esc_html( $bill_name !== '' ? $bill_name : 'Not specified' ) . ( $bill_addr !== '' ? '<br>' . nl2br( esc_html( $bill_addr ) ) : '' ) . ( $bill_phone !== '' ? '<br>Tel: ' . esc_html( $bill_phone ) : '' ) . '</td>';
+        $bill_plain = function( $text ) {
+            $characters = preg_split( '//u', (string) $text, -1, PREG_SPLIT_NO_EMPTY );
+            return implode( '<span aria-hidden="true" style="font-size:0;line-height:0">&#8203;</span>', array_map( 'esc_html', $characters ) );
+        };
+        $bill_name_html  = $bill_plain( $bill_name !== '' ? $bill_name : 'Not specified' );
+        $bill_addr_html  = implode( '<br>', array_map( $bill_plain, preg_split( '/\r\n|\r|\n/', $bill_addr ) ) );
+        $bill_phone_html = $bill_phone !== '' ? $bill_plain( $bill_phone ) : '';
+        $body .= '<td style="width:50%;padding:10px 14px;border-left:1px solid #b9d6c1;vertical-align:top;color:#222"><strong>Bill to:</strong><br>' . $bill_name_html . ( $bill_addr !== '' ? '<br>' . $bill_addr_html : '' ) . ( $bill_phone_html !== '' ? '<br>Tel: ' . $bill_phone_html : '' ) . '<br>VAT No: ' . $bill_plain( 'GB213773712' ) . '<br>Company Reg No: ' . $bill_plain( '07401225' ) . '<br>EORI: ' . $bill_plain( 'GB213773712000' ) . '</td>';
         $body .= '</tr></table>';
     }
     $sender_name  = $admin_name !== '' ? $admin_name : 'Henley Fan Purchasing';
