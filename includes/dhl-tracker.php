@@ -142,7 +142,8 @@ function wcfh_dhl_lookup_parcel_de( $number, $s ) {
 }
 
 function wcfh_dhl_track_url( $number ) {
-    return 'https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?piececode=' . rawurlencode( $number );
+    $number = preg_replace( '/[^A-Za-z0-9]/', '', (string) $number );
+    return 'https://www.dhl.com/global-en/home/tracking.html?tracking-id=' . rawurlencode( $number );
 }
 
 function wcfh_dhl_report( $number, $info ) {
@@ -1138,7 +1139,7 @@ function wcfh_dhl_render_page() {
         foreach ( array_reverse( $tracked, true ) as $number => $row ) {
             printf(
                 '<tr><td><a href="%s" target="_blank" rel="noopener">%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>',
-                esc_url( 'https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?piececode=' . rawurlencode( (string) $number ) ),
+                esc_url( wcfh_dhl_track_url( (string) $number ) ),
                 esc_html( (string) $number ),
                 esc_html( $row['status'] ?? '' ),
                 esc_html( ! empty( $row['delivered'] ) ? 'Delivered' : ( $row['estimated'] ?? '' ) ),
