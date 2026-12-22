@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.57
+ * Version: 2.46.58
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.57';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.58';
 }
 
 function wcfh_get_saved_github_token() {
@@ -5924,7 +5924,10 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
     }
     $sender_name  = $admin_name !== '' ? $admin_name : 'Henley Fan Purchasing';
     $body .= '</div><p>Kind regards,<br><strong>' . esc_html( $sender_name ) . '</strong></p>';
-    $footer = trim( (string) get_option( 'wcfh_casafan_email_footer', '' ) );
+    $footer = trim( (string) get_option(
+        'wcfh_casafan_email_footer',
+        'This e-mail including any attachments is confidential and may be legally privileged. It is intended solely for the use of the individual to whom it is addressed. If you are not the intended recipient, be advised that you have received this e-mail in error and that any use, dissemination, forwarding, printing or copying of this e-mail is strictly prohibited. All our quotes/proformas are valid for 30 days only and subject to our standard terms and conditions which are available on request.'
+    ) );
     if ( '' !== $footer ) {
         $body .= '<div style="margin-top:14px;color:#50575e;font-size:10px;line-height:1.45;">' . nl2br( esc_html( $footer ) ) . '</div>';
     }
