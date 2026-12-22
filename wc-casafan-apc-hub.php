@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.58
+ * Version: 2.46.59
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -694,7 +694,7 @@ add_action( 'admin_post_wcfh_check_install_hub_update', 'wcfh_handle_force_hub_u
 add_action( 'admin_post_wcfh_force_hub_update', 'wcfh_handle_force_hub_update' );
 function wcfh_get_installed_plugin_version() {
     $plugin_data = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
-    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.58';
+    return ! empty( $plugin_data['Version'] ) ? $plugin_data['Version'] : '2.46.59';
 }
 
 function wcfh_get_saved_github_token() {
@@ -3858,6 +3858,29 @@ function wcfh_render_dashboard_page() {
         } elseif ( empty( $order_ids ) ) {
             $notice_message = 'Please select at least one order using the checkboxes on the left.';
             $notice_type    = 'error';
+        } elseif ( $action === 'preview_casafan_po' ) {
+            $preview = wcfh_send_casafan_po_email(
+                $order_ids,
+                $xero_invoices,
+                $dn_items,
+                isset( $_POST['dn_item_note'] ) ? (array) wp_unslash( $_POST['dn_item_note'] ) : array(),
+                wcfh_get_posted_special_comments(),
+                isset( $_POST['wcfh_casafan_custom_address'] ) ? sanitize_textarea_field( wp_unslash( $_POST['wcfh_casafan_custom_address'] ) ) : '',
+                true
+            );
+            if ( is_wp_error( $preview ) ) {
+                $notice_message = $preview->get_error_message();
+                $notice_type    = 'error';
+            } else {
+                while ( ob_get_level() > 0 ) {
+                    ob_end_clean();
+                }
+                echo '<!doctype html><html><head><meta charset="utf-8"><title>' . esc_html( $preview['subject'] ) . '</title>';
+                echo '<style>body{font-family:Arial,Helvetica,sans-serif;background:#f0f0f1;margin:0;padding:18px}.toolbar{position:sticky;top:0;z-index:5;text-align:right;background:#f0f0f1;padding:0 0 12px}.toolbar button{background:#2271b1;color:#fff;border:0;border-radius:4px;padding:8px 16px;font-weight:600;cursor:pointer}.email{max-width:720px;margin:0 auto;background:#fff;padding:24px;box-shadow:0 2px 8px rgba(0,0,0,.12)}@media print{body{background:#fff;padding:0}.toolbar{display:none}.email{max-width:none;margin:0;padding:0;box-shadow:none}}</style></head><body>';
+                echo '<div class="toolbar"><button type="button" onclick="window.print()">🖨️ Print Casafan PO</button></div>';
+                echo '<div class="email">' . $preview['body'] . '</div></body></html>';
+                exit;
+            }
         } elseif ( $action === 'send_casafan_po' ) {
             global $wpdb;
             $submission_id = sanitize_text_field( wp_unslash( $_POST['wcfh_po_submission_id'] ?? '' ) );
@@ -4284,6 +4307,9 @@ function wcfh_render_dashboard_page() {
                         </label>
                         <button type="submit" name="wcfh_action" value="send_casafan_po" class="button button-secondary">
                             ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
+                        </button>
+                        <button type="submit" name="wcfh_action" value="preview_casafan_po" class="button" formtarget="_blank">
+                            🖨️ Preview/Print Casafan PO
                         </button>
                         <?php if ( get_option( 'wcfh_dhl_refresh_token' ) ) : ?>
                             <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_check_all&wcfh_return=hub' ), 'wcfh_dhl_check_all' ) ); ?>">📬 Check Casa &amp; DHL Emails Now</a>
@@ -5816,7 +5842,7 @@ function wcfh_get_casafan_po_history() {
 }
 
 // 6. Send Sequential PO Email to Casafan
-function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items = array(), $posted_notes = array(), $note = '', $custom_address = '' ) {
+function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items = array(), $posted_notes = array(), $note = '', $custom_address = '', $preview_only = false ) {
     $to_raw = wcfh_sanitize_email_list( get_option( 'wcfh_casafan_email', 'casa@henleyfan.com' ) );
     $to     = array_values( array_filter( array_map( 'trim', explode( ',', $to_raw ) ) ) );
     if ( empty( $to ) ) {
@@ -5932,6 +5958,13 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
         $body .= '<div style="margin-top:14px;color:#50575e;font-size:10px;line-height:1.45;">' . nl2br( esc_html( $footer ) ) . '</div>';
     }
     $body .= '</div>';
+
+    if ( $preview_only ) {
+        return array(
+            'subject' => $subject,
+            'body'    => $body,
+        );
+    }
 
     $headers = array( 'Content-Type: text/html; charset=UTF-8' );
     foreach ( $cc_emails as $cc_email ) {
