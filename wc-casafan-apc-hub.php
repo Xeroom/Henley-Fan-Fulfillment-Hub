@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.61
+ * Version: 2.46.62
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4671,7 +4671,19 @@ function wcfh_render_dashboard_page() {
                                 <td>
                                     <a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>" target="_blank">
                                         <strong><?php echo esc_html( $order->get_order_number() ); ?></strong>
-                                    </a><br>
+                                    </a>
+                                    <?php if ( $order->get_meta( '_wcfh_temporary_casa_shipment' ) && '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) : ?>
+                                        <button type="button"
+                                                class="button button-small wcfh-reassign-dhl-btn"
+                                                data-order-id="<?php echo esc_attr( $order_id ); ?>"
+                                                data-order-number="<?php echo esc_attr( $order->get_order_number() ); ?>"
+                                                data-tracking="<?php echo esc_attr( $order->get_meta( '_wcfh_dhl_tracking' ) ); ?>"
+                                                data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_reassign_dhl_' . $order_id ) ); ?>"
+                                                style="min-height:22px;line-height:1;padding:2px 6px;margin-left:4px;font-size:10px;"
+                                                title="Reassign this DHL shipment to another WooCommerce order">
+                                            ↪ Reassign
+                                        </button>
+                                    <?php endif; ?><br>
                                     <span class="wcfh-wc-status-label" style="font-size:11px; color:#666; text-transform:capitalize;"><?php echo esc_html( $order->get_status() ); ?></span>
                                     <br><button type="button" class="button button-small wcfh-unpin-row">Remove from pinned</button>
                                 </td>
@@ -4742,6 +4754,11 @@ function wcfh_render_dashboard_page() {
                                     <?php $dhl_tracking = (string) $order->get_meta( '_wcfh_dhl_tracking' ); if ( '' !== $dhl_tracking ) : ?>
                                         <span style="display:inline-block; background:#2563eb; color:#fff; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             🚚 DHL shipped: <a href="<?php echo esc_url( wcfh_dhl_track_url( $dhl_tracking ) ); ?>" target="_blank" rel="noopener" style="color:#fff;"><?php echo esc_html( $dhl_tracking ); ?></a>
+                                        </span><br>
+                                    <?php endif; ?>
+                                    <?php $dhl_reassignment_note = (string) $order->get_meta( '_wcfh_dhl_reassignment_note' ); if ( '' !== $dhl_reassignment_note ) : ?>
+                                        <span style="display:inline-block; background:#fff6d6; color:#7a5200; border-left:3px solid #e0a800; padding:3px 6px; font-size:11px; margin-bottom:4px;">
+                                            ↪ <?php echo esc_html( $dhl_reassignment_note ); ?>
                                         </span><br>
                                     <?php endif; ?>
                                     <?php if ( $sent_po ) : ?>
@@ -5255,6 +5272,36 @@ function wcfh_render_dashboard_page() {
                 row.dataset[m[1] === 'po_number' ? 'sortPo' : 'sortXero'] = t.value;
             }
             fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body });
+        });
+
+        document.addEventListener('click', function(e) {
+            const btn = e.target.closest('.wcfh-reassign-dhl-btn');
+            if (!btn) return;
+            const newNumber = window.prompt(
+                'Reassign DHL shipment ' + btn.getAttribute('data-tracking') + ' from order #' +
+                btn.getAttribute('data-order-number') + '. Enter the correct WooCommerce Order No.:',
+                ''
+            );
+            if (newNumber === null || newNumber.trim() === '') return;
+            btn.disabled = true;
+            const body = new URLSearchParams();
+            body.append('action', 'wcfh_reassign_dhl_order');
+            body.append('nonce', btn.getAttribute('data-nonce'));
+            body.append('order_id', btn.getAttribute('data-order-id'));
+            body.append('new_order_number', newNumber.trim());
+            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body })
+                .then(function(res) { return res.json(); })
+                .then(function(data) {
+                    if (!data || !data.success) {
+                        throw new Error(data && data.data && data.data.message ? data.data.message : 'The DHL shipment could not be reassigned.');
+                    }
+                    alert(data.data.message);
+                    window.location.reload();
+                })
+                .catch(function(err) {
+                    alert(err.message || 'The DHL shipment could not be reassigned.');
+                    btn.disabled = false;
+                });
         });
 
         function showAjaxNotice(type, message, label) {
@@ -6546,6 +6593,131 @@ function wcfh_ajax_save_order_ref() {
     $order->update_meta_data( $keys[ $field ], sanitize_text_field( wp_unslash( isset( $_POST['value'] ) ? (string) $_POST['value'] : '' ) ) );
     $order->save();
     wp_send_json_success();
+}
+
+function wcfh_find_exact_order_by_number( $order_number ) {
+    $needle = trim( ltrim( sanitize_text_field( (string) $order_number ), '#' ) );
+    if ( '' === $needle ) {
+        return null;
+    }
+    if ( ctype_digit( $needle ) ) {
+        $direct = wc_get_order( absint( $needle ) );
+        if ( $direct && ! is_a( $direct, 'WC_Order_Refund' ) && 'trash' !== $direct->get_status() && trim( (string) $direct->get_order_number() ) === $needle ) {
+            return $direct;
+        }
+    }
+    $matches = wc_get_orders( array(
+        'type'       => 'shop_order',
+        'status'     => array_keys( wc_get_order_statuses() ),
+        'limit'      => 10,
+        'meta_key'   => '_order_number',
+        'meta_value' => $needle,
+    ) );
+    foreach ( (array) $matches as $order ) {
+        if ( $order && ! is_a( $order, 'WC_Order_Refund' ) && trim( (string) $order->get_order_number() ) === $needle ) {
+            return $order;
+        }
+    }
+    return null;
+}
+
+add_action( 'wp_ajax_wcfh_reassign_dhl_order', 'wcfh_ajax_reassign_dhl_order' );
+function wcfh_ajax_reassign_dhl_order() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
+    }
+    $source_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+    if ( ! $source_id || ! check_ajax_referer( 'wcfh_reassign_dhl_' . $source_id, 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Security verification failed. Please reload the page and try again.' ), 403 );
+    }
+    if ( ! wcfh_dhl_acquire_lock( 5 ) ) {
+        wp_send_json_error( array( 'message' => 'A Casa or DHL email check is already running. Please try again shortly.' ), 409 );
+    }
+    $fail = function ( $message, $status ) {
+        wcfh_dhl_release_lock();
+        wp_send_json_error( array( 'message' => $message ), $status );
+    };
+    $source = wc_get_order( $source_id );
+    if ( ! $source || is_a( $source, 'WC_Order_Refund' ) ) {
+        $fail( 'The current WooCommerce order was not found.', 404 );
+    }
+    if ( ! $source->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+        $fail( 'Only a temporary missing-order shipment can be reassigned. No changes were made.', 400 );
+    }
+    $tracking = trim( (string) $source->get_meta( '_wcfh_dhl_tracking' ) );
+    if ( '' === $tracking ) {
+        $fail( 'This order has no DHL shipment to reassign.', 400 );
+    }
+    $new_order_number = isset( $_POST['new_order_number'] ) ? trim( ltrim( sanitize_text_field( wp_unslash( $_POST['new_order_number'] ) ), '#' ) ) : '';
+    $target           = wcfh_find_exact_order_by_number( $new_order_number );
+    if ( ! $target ) {
+        $fail( sprintf( 'WooCommerce order #%s does not exist. No changes were made.', $new_order_number ), 404 );
+    }
+    if ( $target->get_id() === $source->get_id() ) {
+        $fail( 'Enter a different WooCommerce order number.', 400 );
+    }
+    if ( 'trash' === $target->get_status() ) {
+        $fail( 'Choose an active WooCommerce order; trashed orders cannot receive the DHL shipment.', 400 );
+    }
+    if ( $target->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+        $fail( 'Choose a real WooCommerce order, not another temporary shipment row.', 400 );
+    }
+    $target_tracking = trim( (string) $target->get_meta( '_wcfh_dhl_tracking' ) );
+    if ( '' !== $target_tracking && $target_tracking !== $tracking ) {
+        $fail( sprintf( 'Order #%s already has DHL tracking %s. No changes were made.', $target->get_order_number(), $target_tracking ), 409 );
+    }
+
+    $source_number  = (string) $source->get_order_number();
+    $target_number  = (string) $target->get_order_number();
+    $dhl_ship_date  = (string) $source->get_meta( '_wcfh_dhl_ship_date' );
+    $delivery_date  = (string) $source->get_meta( '_wcfh_dhl_delivery_date' );
+    $audit_note     = sprintf( 'DHL shipment %s reassigned from order #%s to order #%s on %s.', $tracking, $source_number, $target_number, wp_date( 'd M Y H:i' ) );
+
+    $target->update_meta_data( '_wcfh_dhl_tracking', $tracking );
+    if ( '' !== $dhl_ship_date ) {
+        $target->update_meta_data( '_wcfh_dhl_ship_date', $dhl_ship_date );
+    } else {
+        $target->delete_meta_data( '_wcfh_dhl_ship_date' );
+    }
+    if ( '' !== $delivery_date ) {
+        $target->update_meta_data( '_wcfh_dhl_delivery_date', $delivery_date );
+    } else {
+        $target->delete_meta_data( '_wcfh_dhl_delivery_date' );
+    }
+    $target->update_meta_data( '_wcfh_dhl_reassignment_note', $audit_note );
+    $target->add_order_note( $audit_note );
+    wcfh_advance_fulfillment_status( $target, 'dhl_shipped' );
+    $target->save();
+
+    $source->delete_meta_data( '_wcfh_dhl_tracking' );
+    $source->delete_meta_data( '_wcfh_dhl_ship_date' );
+    $source->delete_meta_data( '_wcfh_dhl_delivery_date' );
+    $source->update_meta_data( '_wcfh_dhl_reassigned_to', $target->get_id() );
+    $source->update_meta_data( '_wcfh_dhl_reassignment_note', $audit_note );
+    $source_fulfillment = (string) $source->get_meta( '_wcfh_fulfillment_status' );
+    if ( 'dhl_unmatched' === $source_fulfillment ) {
+        $source->delete_meta_data( '_wcfh_fulfillment_status' );
+    } elseif ( 'dhl_shipped' === $source_fulfillment ) {
+        $source->update_meta_data( '_wcfh_fulfillment_status', 'shipped' );
+    }
+    $source->add_order_note( $audit_note );
+    $source->save();
+    if ( $source->get_meta( '_wcfh_temporary_casa_shipment' ) && 'cancelled' !== $source->get_status() ) {
+        $source->update_status( 'cancelled', 'Temporary DHL shipment row reassigned to an existing WooCommerce order.' );
+    }
+
+    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    if ( isset( $tracked[ $tracking ] ) && is_array( $tracked[ $tracking ] ) ) {
+        unset( $tracked[ $tracking ]['temporary_order_id'] );
+        $tracked[ $tracking ]['linked_order_id'] = $target->get_id();
+        $tracked[ $tracking ]['linked'] = true;
+        update_option( 'wcfh_dhl_tracked', $tracked, false );
+    }
+    wcfh_dhl_release_lock();
+
+    wp_send_json_success( array(
+        'message' => sprintf( 'DHL shipment %s was reassigned to order #%s. Both orders have been updated.', $tracking, $target_number ),
+    ) );
 }
 
 add_action( 'wp_ajax_wcfh_cancel_apc_consignment', 'wcfh_ajax_cancel_apc_consignment' );

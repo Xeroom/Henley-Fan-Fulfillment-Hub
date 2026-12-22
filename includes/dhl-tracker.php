@@ -435,13 +435,21 @@ function wcfh_dhl_recent_shipment_orders() {
         $temporary_id = absint( $row['temporary_order_id'] ?? 0 );
         if ( $temporary_id ) {
             $temporary = wc_get_order( $temporary_id );
-            if ( $temporary && ! is_a( $temporary, 'WC_Order_Refund' ) && ! in_array( $temporary->get_status(), array( 'trash', 'cancelled' ), true ) ) {
+            if ( $temporary && ! is_a( $temporary, 'WC_Order_Refund' ) && $temporary->get_meta( '_wcfh_temporary_casa_shipment' ) && ! in_array( $temporary->get_status(), array( 'trash', 'cancelled' ), true ) ) {
                 $orders[] = $temporary;
                 $seen[ $temporary_id ] = true;
             }
         }
         if ( time() - (int) ( $row['added'] ?? 0 ) > 7 * DAY_IN_SECONDS ) {
             continue;
+        }
+        $linked_id = absint( $row['linked_order_id'] ?? 0 );
+        if ( $linked_id && ! isset( $seen[ $linked_id ] ) ) {
+            $linked = wc_get_order( $linked_id );
+            if ( $linked && ! is_a( $linked, 'WC_Order_Refund' ) && ! $linked->get_meta( '_wcfh_temporary_casa_shipment' ) && ! in_array( $linked->get_status(), array( 'trash', 'cancelled' ), true ) ) {
+                $orders[] = $linked;
+                $seen[ $linked_id ] = true;
+            }
         }
         $ids = array();
         if ( ! empty( $row['po'] ) ) {
@@ -806,10 +814,7 @@ function wcfh_dhl_poll_notifications() {
         return $list;
     }
     $messages = (array) ( $list['messages'] ?? array() );
-    $page_has_unseen = (bool) array_filter( $messages, function ( $item ) use ( $seen ) {
-        return ! in_array( $item['id'], $seen, true );
-    } );
-    while ( ! empty( $list['nextPageToken'] ) && ( $recover_unmatched || $page_has_unseen ) ) {
+    while ( ! empty( $list['nextPageToken'] ) ) {
         $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&pageToken=' . rawurlencode( $list['nextPageToken'] ) . '&q=' . rawurlencode( 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")' ) );
         if ( is_wp_error( $list ) ) {
             wcfh_dhl_release_lock();
@@ -817,9 +822,6 @@ function wcfh_dhl_poll_notifications() {
         }
         $page_messages   = (array) ( $list['messages'] ?? array() );
         $messages        = array_merge( $messages, $page_messages );
-        $page_has_unseen = (bool) array_filter( $page_messages, function ( $item ) use ( $seen ) {
-            return ! in_array( $item['id'], $seen, true );
-        } );
     }
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
     $messages = array_reverse( $messages );
@@ -854,10 +856,10 @@ function wcfh_dhl_poll_notifications() {
             'type'       => 'shop_order',
             'status'     => array_keys( wc_get_order_statuses() ),
             'limit'      => 20,
-            'meta_query' => array( array( 'key' => '_wcfh_dhl_tracking', 'value' => $number, 'compare' => 'LIKE' ) ),
+            'meta_query' => array( array( 'key' => '_wcfh_dhl_tracking', 'value' => $number, 'compare' => '=' ) ),
         ) );
-        $orders = array_values( array_filter( $orders, function ( $o ) {
-            return ! is_a( $o, 'WC_Order_Refund' );
+        $orders = array_values( array_filter( $orders, function ( $o ) use ( $number ) {
+            return ! is_a( $o, 'WC_Order_Refund' ) && trim( (string) $o->get_meta( '_wcfh_dhl_tracking' ) ) === $number;
         } ) );
         $created_placeholder = false;
         if ( ! $orders ) {
