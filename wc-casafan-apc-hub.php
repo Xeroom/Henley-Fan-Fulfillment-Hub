@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.59
+ * Version: 2.46.60
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -3427,13 +3427,21 @@ function wcfh_maybe_download_delivery_notes() {
     exit;
 }
 
-// APC collection manifest: a list of the selected orders that have an active APC consignment.
-function wcfh_get_manifest_data( $order_ids ) {
+// APC collection manifest: a list of the selected orders for one despatch location that have an active APC consignment.
+function wcfh_get_manifest_data( $order_ids, $location_key ) {
+    $location_key = sanitize_key( (string) $location_key ) === 'loc2' ? 'loc2' : 'loc1';
     $rows   = array();
     $orders = array();
     foreach ( array_unique( array_map( 'absint', (array) $order_ids ) ) as $order_id ) {
         $order = wc_get_order( $order_id );
         if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            continue;
+        }
+        $order_location = sanitize_key( (string) $order->get_meta( '_apc_location' ) );
+        if ( $order_location === '' ) {
+            $order_location = 'loc1';
+        }
+        if ( $order_location !== $location_key ) {
             continue;
         }
         $waybill = trim( (string) ( $order->get_meta( '_apc_consignment_number' ) ?: $order->get_meta( '_apc_order_id' ) ) );
@@ -3457,17 +3465,26 @@ function wcfh_get_manifest_data( $order_ids ) {
         $orders[] = $order;
     }
     if ( empty( $rows ) ) {
-        return new WP_Error( 'wcfh_manifest_empty', 'None of the selected orders have an active APC consignment. Create APC labels first.' );
+        $location = wcfh_get_apc_location_config( $location_key );
+        return new WP_Error( 'wcfh_manifest_empty', sprintf( 'No orders labelled today are assigned to %s with an active APC consignment. Create APC labels for this location first.', $location['name'] ) );
     }
 
     return array( 'rows' => $rows, 'orders' => $orders );
 }
 
-// A manifest always covers every order labelled today; ticked boxes are ignored (a just-booked order is ticked by default, which previously limited the manifest to it).
-function wcfh_manifest_order_ids_or_today( $order_ids = array(), $mode = 'create' ) {
+// A manifest covers every order labelled today for the selected despatch location; ticked boxes are ignored.
+function wcfh_manifest_order_ids_or_today( $order_ids = array(), $mode = 'create', $location_key = 'loc1' ) {
+    $location_key = sanitize_key( (string) $location_key ) === 'loc2' ? 'loc2' : 'loc1';
     $ids = array();
     foreach ( wcfh_query_todays_labeled_orders() as $o ) {
         if ( is_object( $o ) && ! is_a( $o, 'WC_Order_Refund' ) ) {
+            $order_location = sanitize_key( (string) $o->get_meta( '_apc_location' ) );
+            if ( $order_location === '' ) {
+                $order_location = 'loc1';
+            }
+            if ( $order_location !== $location_key ) {
+                continue;
+            }
             $ids[] = $o->get_id();
         }
     }
@@ -3581,20 +3598,22 @@ function wcfh_build_manifest_pdf( $rows, $location_name, $ref ) {
 // $mode: 'create' stamps a manifest ref, 'email' also emails the PDF to despatch, 'preview' only returns the PDF.
 function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
     $location = wcfh_get_apc_location_config( $location_key );
-    $data     = wcfh_get_manifest_data( $order_ids );
+    $data     = wcfh_get_manifest_data( $order_ids, $location['key'] );
     if ( is_wp_error( $data ) ) {
         return $data;
     }
 
     $ref = '';
     foreach ( $mode === 'create' ? array() : $data['orders'] as $order ) {
-        if ( wcfh_get_order_manifest_ref( $order ) !== '' ) {
-            $ref = wcfh_get_order_manifest_ref( $order );
+        $order_ref = wcfh_get_order_manifest_ref( $order );
+        $suffix    = '-' . strtoupper( $location['key'] );
+        if ( $order_ref !== '' && substr( $order_ref, -strlen( $suffix ) ) === $suffix ) {
+            $ref = $order_ref;
             break;
         }
     }
     if ( $ref === '' ) {
-        $ref = 'M-' . current_time( 'Ymd-Hi' );
+        $ref = 'M-' . current_time( 'Ymd-Hi' ) . '-' . strtoupper( $location['key'] );
     }
     $pdf = wcfh_build_manifest_pdf( $data['rows'], $location['name'], $ref );
     if ( $mode === 'preview' ) {
@@ -3651,7 +3670,7 @@ function wcfh_process_manifest( $order_ids, $location_key, $mode ) {
 
     return $mode === 'email'
         ? sprintf( 'Success! APC manifest %s (%d consignment(s)) emailed to %s (%s).', $ref, count( $data['rows'] ), $location['name'], $emailed )
-        : sprintf( 'APC manifest %s created for %d consignment(s). Preview Manifest and Email Manifest always cover every order labelled today.', $ref, count( $data['rows'] ) );
+        : sprintf( 'APC manifest %s created for %d consignment(s). Preview Manifest and Email Manifest cover every order labelled today for %s.', $ref, count( $data['rows'] ), $location['name'] );
 }
 
 // Emails the manifest PDF downloaded from APC/Hypaship (which includes any manual additions) instead of the Hub-built one.
@@ -3801,12 +3820,14 @@ function wcfh_maybe_preview_manifest() {
     }
     check_admin_referer( 'wcfh_bulk_action_nonce' );
 
-    $order_ids = isset( $_POST['order_ids'] ) ? array_map( 'absint', (array) $_POST['order_ids'] ) : array();
-    $order_ids = wcfh_manifest_order_ids_or_today( $order_ids, 'preview' );
+    $order_ids    = isset( $_POST['order_ids'] ) ? array_map( 'absint', (array) $_POST['order_ids'] ) : array();
+    $location_key = isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1';
+    $order_ids    = wcfh_manifest_order_ids_or_today( $order_ids, 'preview', $location_key );
     if ( empty( $order_ids ) ) {
-        wp_die( 'No orders have been labelled today, so there is no manifest to preview.', '', array( 'back_link' => true ) );
+        $location = wcfh_get_apc_location_config( $location_key );
+        wp_die( esc_html( sprintf( 'No orders have been labelled today for %s, so there is no manifest to preview.', $location['name'] ) ), '', array( 'back_link' => true ) );
     }
-    $result = wcfh_process_manifest( $order_ids, isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1', 'preview' );
+    $result = wcfh_process_manifest( $order_ids, $location_key, 'preview' );
     if ( is_wp_error( $result ) ) {
         wp_die( esc_html( $result->get_error_message() ), '', array( 'back_link' => true ) );
     }
@@ -3845,7 +3866,8 @@ function wcfh_render_dashboard_page() {
         $delivery_notes = isset( $_POST['delivery_instructions'] ) ? (array) $_POST['delivery_instructions'] : array();
         $dn_items       = isset( $_POST['dn_items'] ) ? wp_unslash( (array) $_POST['dn_items'] ) : array();
         if ( in_array( $action, array( 'create_manifest', 'email_manifest' ), true ) ) {
-            $order_ids = wcfh_manifest_order_ids_or_today( $order_ids, $action === 'email_manifest' ? 'email' : 'create' );
+            $location_key = isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1';
+            $order_ids    = wcfh_manifest_order_ids_or_today( $order_ids, $action === 'email_manifest' ? 'email' : 'create', $location_key );
         }
         if ( $action === 'email_apc_manifest_pdf' ) {
             $result = wcfh_email_uploaded_apc_manifest( isset( $_POST['wcfh_apc_location'] ) ? sanitize_key( wp_unslash( $_POST['wcfh_apc_location'] ) ) : 'loc1' );
@@ -3855,7 +3877,7 @@ function wcfh_render_dashboard_page() {
             } else {
                 $notice_message = $result;
             }
-        } elseif ( empty( $order_ids ) ) {
+        } elseif ( empty( $order_ids ) && ! in_array( $action, array( 'create_manifest', 'email_manifest' ), true ) ) {
             $notice_message = 'Please select at least one order using the checkboxes on the left.';
             $notice_type    = 'error';
         } elseif ( $action === 'preview_casafan_po' ) {
