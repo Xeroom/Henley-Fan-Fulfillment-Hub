@@ -1099,43 +1099,111 @@ add_filter( 'woocommerce_email_subject_new_order', function( $subject, $order ) 
 }, 10, 2 );
 
 function wcfh_dhl_recent_shipment_orders() {
-    $orders = array();
-    $seen   = array();
-    foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $row ) {
-        $temporary_id = absint( $row['temporary_order_id'] ?? 0 );
-        if ( $temporary_id ) {
-            $temporary = wc_get_order( $temporary_id );
-            if ( $temporary && ! is_a( $temporary, 'WC_Order_Refund' ) && $temporary->get_meta( '_wcfh_temporary_casa_shipment' ) && ! in_array( $temporary->get_status(), array( 'trash', 'cancelled' ), true ) ) {
-                $orders[] = $temporary;
-                $seen[ $temporary_id ] = true;
-            }
-        }
-        if ( time() - (int) ( $row['added'] ?? 0 ) > 7 * DAY_IN_SECONDS ) {
-            continue;
-        }
-        $linked_id = absint( $row['linked_order_id'] ?? 0 );
-        if ( $linked_id && ! isset( $seen[ $linked_id ] ) ) {
-            $linked = wc_get_order( $linked_id );
-            if ( $linked && ! is_a( $linked, 'WC_Order_Refund' ) && ! $linked->get_meta( '_wcfh_temporary_casa_shipment' ) && ! in_array( $linked->get_status(), array( 'trash', 'cancelled' ), true ) ) {
-                $orders[] = $linked;
-                $seen[ $linked_id ] = true;
-            }
-        }
-        $ids = array();
-        if ( ! empty( $row['po'] ) ) {
-            foreach ( wcfh_dhl_find_orders_by_po( (string) $row['po'] ) as $order ) {
-                $ids[] = (int) $order->get_id();
-            }
-        }
-        foreach ( array_filter( array_unique( $ids ) ) as $id ) {
-            if ( isset( $seen[ $id ] ) ) {
+    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $groups  = array();
+    foreach ( $tracked as $tracking => $row ) {
+        $ids = array_values( array_unique( array_merge(
+            wcfh_dhl_identifier_variants( $tracking ),
+            array_values( array_filter( array_map( function ( $identifier ) {
+                return preg_replace( '/[^A-Za-z0-9]/', '', (string) $identifier );
+            }, (array) ( $row['aliases'] ?? array() ) ) ) )
+        ) ) );
+        foreach ( array_filter( array(
+            absint( $row['temporary_order_id'] ?? 0 ),
+            absint( $row['linked_order_id'] ?? 0 ),
+        ) ) as $order_id ) {
+            $tracked_order = wc_get_order( $order_id );
+            if ( ! $tracked_order || is_a( $tracked_order, 'WC_Order_Refund' ) ) {
                 continue;
             }
-            $order = wc_get_order( $id );
-            if ( $order && ! is_a( $order, 'WC_Order_Refund' ) && ! in_array( $order->get_status(), array( 'trash', 'cancelled' ), true ) ) {
-                $orders[] = $order;
-                $seen[ $id ] = true;
+            $order_ids = array_merge(
+                array(
+                    (string) $tracked_order->get_meta( '_wcfh_dhl_tracking' ),
+                    (string) $tracked_order->get_meta( '_wcfh_dhl_waybill' ),
+                ),
+                (array) $tracked_order->get_meta( '_wcfh_dhl_aliases' )
+            );
+            foreach ( $order_ids as $identifier ) {
+                $ids = array_merge( $ids, wcfh_dhl_identifier_variants( $identifier ) );
             }
+        }
+        $ids = array_values( array_unique( array_filter( $ids ) ) );
+        $matching = array();
+        foreach ( $groups as $index => $group ) {
+            if ( array_intersect( $ids, $group['ids'] ) ) {
+                $matching[] = $index;
+            }
+        }
+        $entry = array( 'tracking' => (string) $tracking, 'row' => (array) $row );
+        $group = array( 'ids' => $ids, 'entries' => array( $entry ) );
+        rsort( $matching );
+        foreach ( $matching as $index ) {
+            $group['ids']     = array_values( array_unique( array_merge( $group['ids'], $groups[ $index ]['ids'] ) ) );
+            $group['entries'] = array_merge( $group['entries'], $groups[ $index ]['entries'] );
+            array_splice( $groups, $index, 1 );
+        }
+        $groups[] = $group;
+    }
+
+    $orders = array();
+    $seen   = array();
+    foreach ( $groups as $group ) {
+        $candidates = array();
+        foreach ( $group['entries'] as $entry ) {
+            $row = $entry['row'];
+            $temporary_id = absint( $row['temporary_order_id'] ?? 0 );
+            if ( $temporary_id ) {
+                $temporary = wc_get_order( $temporary_id );
+                if ( $temporary && ! is_a( $temporary, 'WC_Order_Refund' ) && $temporary->get_meta( '_wcfh_temporary_casa_shipment' ) && 'processing' === $temporary->get_status() ) {
+                    $candidates[] = array( 'order' => $temporary, 'real' => false );
+                }
+            }
+            $linked_id = absint( $row['linked_order_id'] ?? 0 );
+            if ( $linked_id && time() - (int) ( $row['added'] ?? 0 ) <= 7 * DAY_IN_SECONDS ) {
+                $linked = wc_get_order( $linked_id );
+                if ( $linked && ! is_a( $linked, 'WC_Order_Refund' ) && ! $linked->get_meta( '_wcfh_temporary_casa_shipment' ) && ! in_array( $linked->get_status(), array( 'trash', 'cancelled' ), true ) ) {
+                    $candidates[] = array( 'order' => $linked, 'real' => true );
+                }
+            }
+            if ( time() - (int) ( $row['added'] ?? 0 ) <= 7 * DAY_IN_SECONDS && ! empty( $row['po'] ) ) {
+                foreach ( wcfh_dhl_find_orders_by_po( (string) $row['po'] ) as $po_order ) {
+                    if ( $po_order && ! in_array( $po_order->get_status(), array( 'trash', 'cancelled' ), true ) ) {
+                        $candidates[] = array( 'order' => $po_order, 'real' => true );
+                    }
+                }
+            }
+        }
+        $unique = array();
+        $real_orders = array();
+        foreach ( $candidates as $candidate ) {
+            if ( $candidate['real'] ) {
+                $real_orders[ $candidate['order']->get_id() ] = $candidate['order'];
+            } else {
+                $unique[ $candidate['order']->get_id() ] = $candidate;
+            }
+        }
+        foreach ( $real_orders as $real_order ) {
+            if ( ! isset( $seen[ $real_order->get_id() ] ) ) {
+                $orders[] = $real_order;
+                $seen[ $real_order->get_id() ] = true;
+            }
+        }
+        if ( empty( $unique ) ) {
+            continue;
+        }
+        usort( $unique, function ( $a, $b ) {
+            if ( $a['real'] !== $b['real'] ) {
+                return $a['real'] ? -1 : 1;
+            }
+            $a_tracking = trim( (string) $a['order']->get_meta( '_wcfh_dhl_tracking' ) );
+            $b_tracking = trim( (string) $b['order']->get_meta( '_wcfh_dhl_tracking' ) );
+            $length = strlen( $b_tracking ) <=> strlen( $a_tracking );
+            return $length ?: $a['order']->get_id() <=> $b['order']->get_id();
+        } );
+        $survivor = array_values( $unique )[0]['order'];
+        if ( ! isset( $seen[ $survivor->get_id() ] ) ) {
+            $orders[] = $survivor;
+            $seen[ $survivor->get_id() ] = true;
         }
     }
     return $orders;
