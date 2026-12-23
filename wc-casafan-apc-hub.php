@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.71
+ * Version: 2.46.75
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4542,7 +4542,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 125px;">Label Instructions</th>
                         <th class="wcfh-sort-header" style="width:42px;" data-sort-key="sortPo"><button type="button" class="wcfh-sort-button">Casafan PO<span class="wcfh-sort-indicator">↕</span></button></th>
-                        <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortXero"><button type="button" class="wcfh-sort-button">Xero Inv<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:80px;" data-sort-key="sortXero"><button type="button" class="wcfh-sort-button">Xero Inv<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortCasa"><button type="button" class="wcfh-sort-button">Casa Inv<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th style="width: 34px;">Boxes</th>
                         <th style="width: 42px;">Total kg</th>
@@ -4782,7 +4782,14 @@ function wcfh_render_dashboard_page() {
                                             🚚 DHL shipped: <a href="<?php echo esc_url( wcfh_dhl_track_url( $dhl_tracking ) ); ?>" target="_blank" rel="noopener noreferrer" title="Track this shipment on the DHL website" style="color:#fff;text-decoration:underline;"><?php echo esc_html( $dhl_tracking ); ?></a>
                                         </span><br>
                                     <?php endif; ?>
-                                    <?php $dhl_waybill = (string) $order->get_meta( '_wcfh_dhl_waybill' ); if ( '' !== $dhl_waybill && $dhl_waybill !== $dhl_tracking ) : ?>
+                                    <?php
+                                        $dhl_waybill = (string) $order->get_meta( '_wcfh_dhl_waybill' );
+                                        if ( '' === $dhl_waybill && '' !== $dhl_tracking ) {
+                                            $dhl_resolved = wcfh_dhl_tracked_row_for_identifier( $dhl_tracking );
+                                            $dhl_waybill = (string) ( $dhl_resolved['row']['waybill'] ?? '' );
+                                        }
+                                        if ( '' !== $dhl_waybill && $dhl_waybill !== $dhl_tracking ) :
+                                    ?>
                                         <span style="display:inline-block; background:#e8f0fe; color:#174ea6; border:1px solid #a8c7fa; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             📋 DHL Waybill: <?php echo esc_html( $dhl_waybill ); ?>
                                         </span><br>
