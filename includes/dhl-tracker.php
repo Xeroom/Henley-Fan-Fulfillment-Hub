@@ -161,6 +161,21 @@ function wcfh_dhl_track_url( $number ) {
     return 'https://www.dhl.com/global-en/home/tracking.html?tracking-id=' . rawurlencode( $number );
 }
 
+function wcfh_dhl_tracked_row_for_identifier( $number, $tracked = null ) {
+    $tracked = is_array( $tracked ) ? $tracked : (array) get_option( 'wcfh_dhl_tracked', array() );
+    $variants = wcfh_dhl_identifier_variants( $number );
+    foreach ( $tracked as $tracking => $row ) {
+        $known = array_merge(
+            wcfh_dhl_identifier_variants( $tracking ),
+            (array) ( $row['aliases'] ?? array() )
+        );
+        if ( array_intersect( $variants, $known ) ) {
+            return array( 'number' => (string) $tracking, 'row' => (array) $row );
+        }
+    }
+    return array();
+}
+
 function wcfh_dhl_extract_identifiers( $value ) {
     $identifiers = array();
     $walk = function ( $item, $parent_key = '' ) use ( &$walk, &$identifiers ) {
@@ -325,6 +340,16 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true ) {
     $row['status']    = ! empty( $info['error'] ) ? 'Error: ' . $info['error'] : ( empty( $info['found'] ) ? 'No data yet' : $info['status'] );
     $row['estimated'] = $info['estimated'] ?? '';
     $row['delivered'] = ! empty( $info['delivered'] );
+    if ( $row['delivered'] ) {
+        $delivery_ts = ! empty( $info['status_time'] ) ? strtotime( (string) $info['status_time'] ) : false;
+        if ( false !== $delivery_ts ) {
+            $row['delivery_date'] = wp_date( 'Y-m-d', $delivery_ts );
+        } else {
+            unset( $row['delivery_date'] );
+        }
+    } else {
+        unset( $row['delivery_date'] );
+    }
     $aliases = array_values( array_unique( array_merge(
         (array) ( $row['aliases'] ?? array() ),
         $candidate_ids
@@ -349,8 +374,13 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true ) {
     }
     $tracked[ $number ] = $row;
     update_option( 'wcfh_dhl_tracked', $tracked, false );
-    if ( 1 === count( $waybills ) ) {
-        foreach ( wcfh_dhl_find_orders_by_identifiers( array_merge( array( $number ), (array) $row['aliases'] ) ) as $linked_order ) {
+    $matched_orders = wcfh_dhl_find_orders_by_identifiers( array_merge( array( $number ), (array) $row['aliases'] ) );
+    foreach ( $matched_orders as $linked_order ) {
+        if ( $row['delivered'] && ! empty( $row['delivery_date'] ) ) {
+            $linked_order->update_meta_data( '_wcfh_dhl_delivery_date', $row['delivery_date'] );
+            $linked_order->update_meta_data( '_wcfh_dhl_delivered', '1' );
+        }
+        if ( 1 === count( $waybills ) ) {
             $linked_tracking = trim( (string) $linked_order->get_meta( '_wcfh_dhl_tracking' ) );
             if ( '' !== $linked_tracking && $linked_tracking !== $number ) {
                 $linked_order->update_meta_data( '_wcfh_dhl_tracking', $number );
@@ -368,13 +398,10 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true ) {
                 array_merge( array_filter( array( $linked_tracking ) ), (array) $linked_order->get_meta( '_wcfh_dhl_aliases' ), (array) $row['aliases'], array( $waybills[0] ) ),
                 $waybills[0]
             );
-            $linked_order->save();
-        }
-    } elseif ( count( $waybills ) > 1 ) {
-        foreach ( wcfh_dhl_find_orders_by_identifiers( array_merge( array( $number ), (array) $row['aliases'] ) ) as $linked_order ) {
+        } elseif ( count( $waybills ) > 1 ) {
             $linked_order->delete_meta_data( '_wcfh_dhl_waybill' );
-            $linked_order->save();
         }
+        $linked_order->save();
     }
     if ( $manage_lock ) {
         wcfh_dhl_release_lock();
@@ -707,7 +734,7 @@ function wcfh_dhl_merge_tracked_rows_for_identifiers( &$tracked, $identifiers, $
             $waybill_values[] = (string) $row['waybill'];
         }
         $waybill_ambiguous = $waybill_ambiguous || ! empty( $row['waybill_ambiguous'] );
-        foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered' ) as $key ) {
+        foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered', 'delivery_date' ) as $key ) {
             if ( empty( $canonical_row[ $key ] ) && ! empty( $row[ $key ] ) ) {
                 $canonical_row[ $key ] = $row[ $key ];
             }
@@ -1660,6 +1687,14 @@ function wcfh_dhl_find_orders_by_identifiers( $identifiers ) {
 // ['today'|'later', label] for an order with a DHL delivery date today or in the future; null otherwise.
 function wcfh_dhl_delivery_tag( $order ) {
     $date = (string) $order->get_meta( '_wcfh_dhl_delivery_date' );
+    if ( '' === $date ) {
+        $tracking = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+        $resolved = wcfh_dhl_tracked_row_for_identifier( $tracking );
+        $row      = (array) ( $resolved['row'] ?? array() );
+        if ( ! empty( $row['delivered'] ) ) {
+            $date = (string) ( $row['delivery_date'] ?? '' );
+        }
+    }
     if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) || 'completed' === $order->get_status() ) {
         return null;
     }
@@ -1678,7 +1713,7 @@ function wcfh_dhl_poll_notifications() {
     if ( ! wcfh_dhl_acquire_lock() ) {
         return new WP_Error( 'wcfh_dhl_busy', 'A Casa or DHL email check is already running. Please try again shortly.' );
     }
-    $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v3', false );
+    $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v5', false );
     $seen = (array) get_option( 'wcfh_dhl_seen_notif', array() );
     $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")' ) );
     if ( is_wp_error( $list ) ) {
@@ -1937,7 +1972,7 @@ function wcfh_dhl_poll_notifications() {
                     array( $alias ),
                     (array) ( $old_row['aliases'] ?? array() )
                 ) ) );
-                foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered' ) as $copy_key ) {
+                foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered', 'delivery_date' ) as $copy_key ) {
                     if ( empty( $tracked[ $number ][ $copy_key ] ) && ! empty( $old_row[ $copy_key ] ) ) {
                         $tracked[ $number ][ $copy_key ] = $old_row[ $copy_key ];
                     }
@@ -2084,7 +2119,7 @@ function wcfh_dhl_poll_notifications() {
                         continue;
                     }
                     $alias_row = $tracked[ $alias ];
-                    foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered' ) as $copy_key ) {
+                    foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered', 'delivery_date' ) as $copy_key ) {
                         if ( empty( $tracked[ $number ][ $copy_key ] ) && ! empty( $alias_row[ $copy_key ] ) ) {
                             $tracked[ $number ][ $copy_key ] = $alias_row[ $copy_key ];
                         }
@@ -2156,7 +2191,11 @@ function wcfh_dhl_poll_notifications() {
             continue;
         }
         foreach ( $orders as $order ) {
-            $order->update_meta_data( '_wcfh_dhl_delivery_date', 'delivered' === $date ? wp_date( 'Y-m-d', $sent ) : $date );
+            $delivery_date = 'delivered' === $date ? wp_date( 'Y-m-d', $sent ) : $date;
+            $tracked[ $number ]['delivery_date'] = $delivery_date;
+            $tracked[ $number ]['delivered'] = 'delivered' === $date;
+            $order->update_meta_data( '_wcfh_dhl_delivery_date', $delivery_date );
+            $order->update_meta_data( '_wcfh_dhl_delivered', 'delivered' === $date ? '1' : '' );
             $order->save();
             $label = 'delivered' === $date ? 'delivered' : ( wcfh_dhl_delivery_tag( $order )[1] ?? wp_date( 'D jS M', strtotime( $date . ' 12:00:00' ) ) );
             $lines[] = $number . ' -> ' . ( $created_placeholder ? 'created temporary order #' : 'order #' ) . $order->get_order_number() . ': ' . $label;
@@ -2165,7 +2204,7 @@ function wcfh_dhl_poll_notifications() {
     update_option( 'wcfh_dhl_tracked', $tracked, false );
     update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
     if ( ! $placeholder_failed ) {
-        update_option( 'wcfh_dhl_notification_placeholders_v3', true, false );
+        update_option( 'wcfh_dhl_notification_placeholders_v5', true, false );
     }
     wcfh_dhl_release_lock();
     return 'Checked DHL notification emails: ' . $checked . ' new.' . ( $lines ? ' ' . implode( '; ', $lines ) . '.' : '' );
