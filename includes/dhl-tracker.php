@@ -591,7 +591,7 @@ function wcfh_dhl_next_temporary_order_number() {
     $number = 'NOORDER' . $next;
     while ( wc_get_orders( array(
         'type'       => 'shop_order',
-        'status'     => array_keys( wc_get_order_statuses() ),
+        'status'     => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ),
         'limit'      => 1,
         'meta_key'   => '_order_number',
         'meta_value' => $number,
@@ -606,25 +606,35 @@ function wcfh_dhl_next_temporary_order_number() {
 function wcfh_dhl_normalize_temporary_order_numbers() {
     $renumbered = 0;
     $page       = 1;
+    $seen_refs  = array();
     do {
         $batch = wc_get_orders( array(
             'type'       => 'shop_order',
-            'status'     => array_keys( wc_get_order_statuses() ),
+            'status'     => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ),
             'limit'      => 100,
             'page'       => $page,
             'meta_key'   => '_wcfh_temporary_casa_shipment',
             'meta_value' => '1',
         ) );
         foreach ( (array) $batch as $order ) {
-            if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || in_array( $order->get_status(), array( 'cancelled', 'trash' ), true ) ) {
+            if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
                 continue;
             }
             $display_number = trim( (string) $order->get_order_number() );
-            if ( preg_match( '/^NOORDER\d+$/', $display_number ) ) {
+            if ( preg_match( '/^NOORDER\d+$/', $display_number ) && ! isset( $seen_refs[ $display_number ] ) ) {
+                $seen_refs[ $display_number ] = $order->get_id();
                 continue;
             }
-            $order->update_meta_data( '_order_number', wcfh_dhl_next_temporary_order_number() );
-            $order->add_order_note( sprintf( 'No-match reference changed from %s to %s.', $display_number, $order->get_meta( '_order_number' ) ) );
+            $old_number = (string) $order->get_meta( '_order_number' );
+            $new_number = wcfh_dhl_next_temporary_order_number();
+            if ( '' !== $old_number && $old_number !== $new_number ) {
+                $history = (array) $order->get_meta( '_wcfh_no_match_number_history' );
+                $history[] = $old_number;
+                $order->update_meta_data( '_wcfh_no_match_number_history', array_values( array_unique( $history ) ) );
+            }
+            $order->update_meta_data( '_order_number', $new_number );
+            $seen_refs[ $new_number ] = $order->get_id();
+            $order->add_order_note( sprintf( 'No-match reference changed from %s to %s. The WooCommerce order record was retained.', $display_number, $new_number ) );
             $order->save();
             $renumbered++;
         }

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.70
+ * Version: 2.46.71
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4082,7 +4082,6 @@ function wcfh_render_dashboard_page() {
             }
         }
     }
-
     $just_booked_transient = 'wcfh_just_booked_ids_' . get_current_user_id();
     $just_booked_ids = get_transient( $just_booked_transient );
     delete_transient( $just_booked_transient );
@@ -4145,6 +4144,24 @@ function wcfh_render_dashboard_page() {
     }
     $orders = array_merge( array_values( $pinned_orders ), $others );
     $pinned_ids = array_keys( $pinned_orders );
+    $orders = array_values( array_filter( $orders, function ( $order ) {
+        if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) ) {
+            return true;
+        }
+        if ( ! $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+            return true;
+        }
+        return 'processing' === $order->get_status()
+            && preg_match( '/^NOORDER\d+$/', trim( (string) $order->get_meta( '_order_number' ) ?: $order->get_order_number() ) );
+    } ) );
+    $pinned_ids = array_values( array_filter( $pinned_ids, function ( $id ) use ( $orders ) {
+        foreach ( $orders as $order ) {
+            if ( is_object( $order ) && (int) $order->get_id() === (int) $id ) {
+                return true;
+            }
+        }
+        return false;
+    } ) );
 
     // Each row is several KB of HTML, so broad searches show the first 30 matches unless the user asks for all.
     $search_total = count( $orders );
