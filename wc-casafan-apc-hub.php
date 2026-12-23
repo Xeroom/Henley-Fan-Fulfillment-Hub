@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.75
+ * Version: 2.46.76
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4642,6 +4642,11 @@ function wcfh_render_dashboard_page() {
                                 $wc_status     = strtolower( (string) $order->get_status() );
 
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
+                                $dhl_tracking_display = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+                                $dhl_resolved_display = wcfh_dhl_tracked_row_for_identifier( $dhl_tracking_display );
+                                if ( ! empty( $dhl_resolved_display['number'] ) ) {
+                                    $dhl_tracking_display = (string) $dhl_resolved_display['number'];
+                                }
                                 $label_date_ts      = ( $apc_consignment || $apc_order_id ) ? wcfh_processed_label_timestamp( $order ) : 0;
                                 $casa_inv           = (string) $order->get_meta( '_wcfh_casa_invoice' );
                                 $casa_pi            = (string) $order->get_meta( '_wcfh_casa_proforma' );
@@ -4777,7 +4782,7 @@ function wcfh_render_dashboard_page() {
                                     <?php if ( $delivery_tag ) : ?><br><span class="wcfh-delivery-tag" style="display:inline-block;margin-top:4px;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span><?php endif; ?>
                                 </td>
                                 <td class="wcfh-status-cell">
-                                    <?php $dhl_tracking = (string) $order->get_meta( '_wcfh_dhl_tracking' ); if ( '' !== $dhl_tracking ) : ?>
+                                    <?php $dhl_tracking = $dhl_tracking_display; if ( '' !== $dhl_tracking ) : ?>
                                         <span style="display:inline-block; background:#2563eb; color:#fff; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             🚚 DHL shipped: <a href="<?php echo esc_url( wcfh_dhl_track_url( $dhl_tracking ) ); ?>" target="_blank" rel="noopener noreferrer" title="Track this shipment on the DHL website" style="color:#fff;text-decoration:underline;"><?php echo esc_html( $dhl_tracking ); ?></a>
                                         </span><br>
