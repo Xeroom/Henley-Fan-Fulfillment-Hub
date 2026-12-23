@@ -85,16 +85,22 @@ function wcfh_dhl_lookup_unified( $number, $s ) {
     $window   = $shipment['estimatedDeliveryTimeFrame'] ?? array();
     $identifiers = wcfh_dhl_extract_identifiers( $shipment );
     $waybills    = wcfh_dhl_extract_labelled_identifiers( $shipment, 'waybill' );
-    foreach ( array( 'id', 'trackingNumber', 'pieceCode', 'waybillNumber' ) as $identifier_key ) {
+    $pieces      = wcfh_dhl_extract_labelled_identifiers( $shipment, 'piece' );
+    foreach ( array( 'id', 'trackingNumber', 'pieceCode' ) as $identifier_key ) {
         $identifier = preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $shipment[ $identifier_key ] ?? '' ) );
         if ( strlen( $identifier ) >= 8 && strlen( $identifier ) <= 20 ) {
-            $identifiers = array_merge( $identifiers, wcfh_dhl_identifier_variants( $identifier ) );
+            $pieces = array_merge( $pieces, wcfh_dhl_identifier_variants( $identifier ) );
         }
     }
+    $pieces      = array_values( array_unique( array_filter( $pieces, function ( $piece ) use ( $waybills ) {
+        return ! in_array( $piece, $waybills, true );
+    } ) ) );
+    $identifiers = array_values( array_unique( array_merge( $identifiers, $pieces, $waybills ) ) );
     $identifiers = array_values( array_unique( $identifiers ) );
     return array(
         'found'       => true,
         'identifiers' => $identifiers,
+        'pieces'      => $pieces,
         'waybills'    => $waybills,
         'status'      => $status['description'] ?? ( $status['status'] ?? 'Unknown' ),
         'status_time' => $status['timestamp'] ?? '',
@@ -145,9 +151,17 @@ function wcfh_dhl_lookup_parcel_de( $number, $s ) {
     }
     $identifiers = wcfh_dhl_extract_identifiers( $attrs );
     $waybills    = wcfh_dhl_extract_labelled_identifiers( $attrs, 'waybill' );
+    $pieces      = wcfh_dhl_extract_labelled_identifiers( $attrs, 'piece' );
+    $pieces      = array_values( array_unique( array_filter( $pieces, function ( $piece ) use ( $waybills ) {
+        return ! in_array( $piece, $waybills, true );
+    } ) ) );
+    if ( empty( $pieces ) && '' !== (string) $number ) {
+        $pieces = wcfh_dhl_identifier_variants( $number );
+    }
     return array(
         'found'       => true,
         'identifiers' => $identifiers,
+        'pieces'      => $pieces,
         'waybills'    => $waybills,
         'status'      => $attrs['short-status'] ?? ( $attrs['status'] ?? ( $last ? (string) $last['event-status'] : 'Unknown' ) ),
         'status_time' => $attrs['status-timestamp'] ?? ( $last ? (string) $last['event-timestamp'] : '' ),
@@ -298,11 +312,12 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true ) {
             return $info;
         }
     }
-    $piece_keys = array_values( array_unique( array_filter( array_map( 'wcfh_dhl_identifier_key', $candidate_ids ), function ( $identifier ) {
+    $piece_ids = array_values( array_unique( array_filter( (array) ( $info['pieces'] ?? array() ) ) ) );
+    $piece_keys = array_values( array_unique( array_filter( array_map( 'wcfh_dhl_identifier_key', $piece_ids ), function ( $identifier ) {
         return strlen( (string) $identifier ) >= 12;
     } ) ) );
     if ( 1 === count( $piece_keys ) ) {
-        $piece_variants = array_values( array_filter( $candidate_ids, function ( $identifier ) use ( $piece_keys ) {
+        $piece_variants = array_values( array_filter( $piece_ids, function ( $identifier ) use ( $piece_keys ) {
             return wcfh_dhl_identifier_key( $identifier ) === $piece_keys[0];
         } ) );
         usort( $piece_variants, function ( $a, $b ) {
@@ -522,6 +537,9 @@ function wcfh_dhl_store_order_aliases( $order, $tracking, $aliases, $waybill = '
     }, (array) $aliases ), function ( $value ) use ( $tracking ) {
         return '' !== $value && $value !== $tracking;
     } ) ) );
+    $aliases = array_values( array_filter( $aliases, function ( $alias ) use ( $tracking ) {
+        return wcfh_dhl_identifier_key( $alias ) !== wcfh_dhl_identifier_key( $tracking );
+    } ) );
     $order->update_meta_data( '_wcfh_dhl_aliases', $aliases );
     if ( null === $waybill ) {
         $order->delete_meta_data( '_wcfh_dhl_waybill' );
@@ -535,7 +553,12 @@ function wcfh_dhl_store_order_aliases( $order, $tracking, $aliases, $waybill = '
         }
     }
     $explicit_waybill = preg_replace( '/[^A-Za-z0-9]/', '', (string) $waybill );
-    if ( '' !== $explicit_waybill && in_array( $explicit_waybill, $aliases, true ) ) {
+    if (
+        '' !== $explicit_waybill
+        && strlen( $explicit_waybill ) <= 12
+        && in_array( $explicit_waybill, $aliases, true )
+        && wcfh_dhl_identifier_key( $explicit_waybill ) !== wcfh_dhl_identifier_key( $tracking )
+    ) {
         $order->update_meta_data( '_wcfh_dhl_waybill', $explicit_waybill );
     } else {
         $numeric_aliases = array_values( array_filter( $aliases, function ( $alias ) use ( $tracking ) {
