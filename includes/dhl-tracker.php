@@ -587,18 +587,50 @@ function wcfh_dhl_link_invoice( $po, $invoice ) {
 }
 
 function wcfh_dhl_next_temporary_order_number() {
-    $next = max( 5000, (int) get_option( 'wcfh_dhl_next_temporary_order_number', 5000 ) );
+    $next = max( 1001, (int) get_option( 'wcfh_dhl_next_no_match_number', 1001 ) );
+    $number = 'NOORDER' . $next;
     while ( wc_get_orders( array(
         'type'       => 'shop_order',
         'status'     => array_keys( wc_get_order_statuses() ),
         'limit'      => 1,
         'meta_key'   => '_order_number',
-        'meta_value' => (string) $next,
+        'meta_value' => $number,
     ) ) ) {
         $next++;
+        $number = 'NOORDER' . $next;
     }
-    update_option( 'wcfh_dhl_next_temporary_order_number', $next + 1, false );
-    return $next;
+    update_option( 'wcfh_dhl_next_no_match_number', $next + 1, false );
+    return $number;
+}
+
+function wcfh_dhl_normalize_temporary_order_numbers() {
+    $renumbered = 0;
+    $page       = 1;
+    do {
+        $batch = wc_get_orders( array(
+            'type'       => 'shop_order',
+            'status'     => array_keys( wc_get_order_statuses() ),
+            'limit'      => 100,
+            'page'       => $page,
+            'meta_key'   => '_wcfh_temporary_casa_shipment',
+            'meta_value' => '1',
+        ) );
+        foreach ( (array) $batch as $order ) {
+            if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || in_array( $order->get_status(), array( 'cancelled', 'trash' ), true ) ) {
+                continue;
+            }
+            $display_number = trim( (string) $order->get_order_number() );
+            if ( preg_match( '/^NOORDER\d+$/', $display_number ) ) {
+                continue;
+            }
+            $order->update_meta_data( '_order_number', wcfh_dhl_next_temporary_order_number() );
+            $order->add_order_note( sprintf( 'No-match reference changed from %s to %s.', $display_number, $order->get_meta( '_order_number' ) ) );
+            $order->save();
+            $renumbered++;
+        }
+        $page++;
+    } while ( count( (array) $batch ) === 100 );
+    return $renumbered;
 }
 
 function wcfh_dhl_unmatched_placeholder( $number, $row ) {
@@ -630,7 +662,7 @@ function wcfh_dhl_unmatched_placeholder( $number, $row ) {
     $order->set_shipping_first_name( 'Henley Fan Hub -' );
     $order->set_shipping_last_name( 'Missing Order' );
     $order->set_shipping_company( 'Henley Fan Hub - Missing Order' );
-    $order->update_meta_data( '_order_number', (string) wcfh_dhl_next_temporary_order_number() );
+    $order->update_meta_data( '_order_number', wcfh_dhl_next_temporary_order_number() );
     $order->update_meta_data( '_wcfh_temporary_casa_shipment', '1' );
     $order->update_meta_data( '_wcfh_temporary_dhl_tracking', (string) $number );
     $order->update_meta_data( '_wcfh_dhl_tracking', (string) $number );
@@ -1081,6 +1113,7 @@ function wcfh_dhl_reconcile_dashboard_duplicates() {
         return 0;
     }
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    wcfh_dhl_normalize_temporary_order_numbers();
     $merged  = wcfh_dhl_reconcile_duplicate_temporary_orders( $tracked, false );
     if ( $merged ) {
         update_option( 'wcfh_dhl_tracked', $tracked, false );
