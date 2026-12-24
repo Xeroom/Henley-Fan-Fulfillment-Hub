@@ -1922,27 +1922,52 @@ function wcfh_dhl_run() {
     $tracked   = (array) get_option( 'wcfh_dhl_tracked', array() );
     wcfh_dhl_reconcile_duplicate_temporary_orders( $tracked );
     foreach ( $tracked as $number => $row ) {
-        if ( ! empty( $row['unlinked_order_id'] ) || ! empty( $row['linked'] ) || 'gmail' !== ( $row['source'] ?? '' ) ) {
+        if ( ! empty( $row['unlinked_order_id'] ) ) {
             continue;
         }
-        $linked_count = ! empty( $row['po'] ) ? wcfh_dhl_link_orders( (string) $number, $row['po'] ) : 0;
+        $placeholder_id = absint( $row['temporary_order_id'] ?? 0 );
+        $placeholder    = $placeholder_id ? wc_get_order( $placeholder_id ) : null;
+        if ( $placeholder && ( is_a( $placeholder, 'WC_Order_Refund' ) || ! $placeholder->get_meta( '_wcfh_temporary_casa_shipment' ) ) ) {
+            $placeholder = null;
+        }
+        $po = trim( (string) ( $row['po'] ?? '' ) );
+        if ( '' === $po && $placeholder ) {
+            $placeholder_po = trim( (string) $placeholder->get_meta( '_casafan_po_number' ) );
+            $po = preg_match( '/^\d{3,8}$/', $placeholder_po )
+                ? $placeholder_po
+                : wcfh_dhl_extract_po( $placeholder_po );
+            if ( '' !== $po ) {
+                $tracked[ $number ]['po'] = $po;
+            }
+        }
+        if ( ! empty( $row['linked'] ) && ! $placeholder ) {
+            continue;
+        }
+        if ( 'gmail' !== ( $row['source'] ?? '' ) && ! $placeholder ) {
+            continue;
+        }
+        $linked_count = '' !== $po ? wcfh_dhl_link_orders( (string) $number, $po ) : 0;
         if ( $linked_count ) {
             $tracked[ $number ]['linked'] = true;
+            unset( $tracked[ $number ]['temporary_order_id'] );
+            unset( $tracked[ $number ]['linked_order_id'] );
+            $matched_orders = wcfh_dhl_find_orders_by_po( $po );
+            if ( 1 === count( $matched_orders ) ) {
+                $tracked[ $number ]['linked_order_id'] = $matched_orders[0]->get_id();
+            }
             $linked += $linked_count;
-            $placeholder_id = absint( $row['temporary_order_id'] ?? 0 );
             if ( $placeholder_id ) {
-                $placeholder = wc_get_order( $placeholder_id );
-                if ( $placeholder && $placeholder->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+                if ( $placeholder && 'cancelled' !== $placeholder->get_status() ) {
                     $placeholder->update_status( 'cancelled', 'Matching Henley Fan order linked from CasaFan tracking email.' );
                     $placeholder->save();
                 }
             }
-        } else {
+        } elseif ( 'gmail' === ( $row['source'] ?? '' ) || $placeholder ) {
             $placeholder = wcfh_dhl_unmatched_placeholder( (string) $number, $row );
             if ( $placeholder ) {
                 $tracked[ $number ]['temporary_order_id'] = $placeholder->get_id();
             }
-            $unmatched[] = ! empty( $row['po'] ) ? $row['po'] : 'unknown for DHL ' . $number;
+            $unmatched[] = '' !== $po ? $po : 'unknown for DHL ' . $number;
         }
     }
     wcfh_dhl_reconcile_duplicate_temporary_orders( $tracked );
