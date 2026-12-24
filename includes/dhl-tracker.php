@@ -1132,6 +1132,37 @@ add_filter( 'woocommerce_email_subject_new_order', function( $subject, $order ) 
         : $subject;
 }, 10, 2 );
 
+function wcfh_dhl_disable_placeholder_order_email( $enabled, $order ) {
+    return $order && $order->get_meta( '_wcfh_temporary_casa_shipment' ) ? false : $enabled;
+}
+
+foreach ( array(
+    'woocommerce_email_enabled_new_order',
+    'woocommerce_email_enabled_customer_processing_order',
+    'woocommerce_email_enabled_customer_completed_order',
+    'woocommerce_email_enabled_customer_on_hold_order',
+    'woocommerce_email_enabled_customer_invoice',
+    'woocommerce_email_enabled_customer_refunded_order',
+    'woocommerce_email_enabled_customer_partially_refunded_order',
+    'woocommerce_email_enabled_customer_note',
+    'woocommerce_email_enabled_customer_cancelled_order',
+    'woocommerce_email_enabled_cancelled_order',
+    'woocommerce_email_enabled_customer_failed_order',
+    'woocommerce_email_enabled_failed_order',
+) as $email_filter ) {
+    add_filter( $email_filter, 'wcfh_dhl_disable_placeholder_order_email', 10, 2 );
+}
+
+function wcfh_dhl_display_order_number( $order ) {
+    if ( $order && $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+        $reference = trim( (string) $order->get_meta( '_order_number' ) );
+        if ( preg_match( '/^NOORDER\d+$/', $reference ) ) {
+            return $reference;
+        }
+    }
+    return (string) $order->get_order_number();
+}
+
 function wcfh_dhl_recent_shipment_orders() {
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
     $groups  = array();

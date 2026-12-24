@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.77
+ * Version: 2.46.79
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4566,6 +4566,7 @@ function wcfh_render_dashboard_page() {
                                     continue;
                                 }
                                 $order_id     = $order->get_id();
+                                $display_order_number = wcfh_dhl_display_order_number( $order );
                                 $items_html   = array();
                                 $skus_list    = array();
                                 $total_qty    = 0;
@@ -4607,7 +4608,7 @@ function wcfh_render_dashboard_page() {
                                     $line_on    = ! isset( $saved_line['include'] ) || ! empty( $saved_line['include'] );
                                     $line_qty   = isset( $saved_line['qty'] ) ? min( $qty, max( 1, (int) $saved_line['qty'] ) ) : $qty;
                                     $line_note     = (string) $item->get_meta( '_wcfh_dn_item_note' );
-                                    $note_btn_html = '<button type="button" class="button button-small wcfh-dn-note-btn" data-order="' . esc_attr( $order->get_order_number() ) . '" title="Note against this product (printed under it on the delivery note and saved)">📝 ' . ( $line_note !== '' ? 'Note ✓' : 'Note' ) . '</button>';
+                                    $note_btn_html = '<button type="button" class="button button-small wcfh-dn-note-btn" data-order="' . esc_attr( $display_order_number ) . '" title="Note against this product (printed under it on the delivery note and saved)">📝 ' . ( $line_note !== '' ? 'Note ✓' : 'Note' ) . '</button>';
                                     $note_field_html = '<textarea name="dn_item_note[' . (int) $order_id . '][' . $item_id . ']" class="wcfh-dn-note-field" style="display:none;">' . esc_textarea( $line_note ) . '</textarea>'
                                         . '<span class="wcfh-dn-note-display" style="' . ( $line_note === '' ? 'display:none;' : '' ) . 'background:#fff6d6;border-left:4px solid #e0a800;padding:4px 8px;margin-top:4px;font-size:12px;white-space:pre-wrap;"><strong>Note:</strong> <span>' . esc_html( $line_note ) . '</span></span>';
                                     $items_html[] = sprintf(
@@ -4681,14 +4682,14 @@ function wcfh_render_dashboard_page() {
                                 }
                             ?>"
                                 data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), wcfh_get_order_invoice_number( $order ) ) ) ) ) ); ?>"
-                                data-order-number="<?php echo esc_attr( strtolower( (string) $order->get_order_number() ) ); ?>"
+                                data-order-number="<?php echo esc_attr( strtolower( (string) $display_order_number ) ); ?>"
                                 data-customer="<?php echo esc_attr( strtolower( (string) $customer_name ) ); ?>"
                                 data-extra="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_formatted_billing_full_name(), $order->get_billing_company(), $order->get_shipping_company(), $order->get_billing_email(), $order->get_billing_phone(), $order->get_billing_postcode(), $order->get_billing_address_1(), $order->get_shipping_address_1() ) ) ) ) ); ?>"
                                 data-postcode="<?php echo esc_attr( strtolower( (string) $postcode ) ); ?>"
                                 data-skus="<?php echo esc_attr( strtolower( implode( ' ', $skus_list ) ) ); ?>"
                                 data-wc-status="<?php echo esc_attr( $wc_status ); ?>"
                                 data-label-date="<?php echo esc_attr( $label_date_ts ? wp_date( 'Y-m-d', $label_date_ts ) : '' ); ?>"
-                                data-sort-order="<?php echo esc_attr( (string) $order->get_order_number() ); ?>"
+                                data-sort-order="<?php echo esc_attr( (string) $display_order_number ); ?>"
                                 data-sort-date="<?php echo esc_attr( $date_created ? $date_created->format( 'Y-m-d' ) : '' ); ?>"
                                 data-sort-po="<?php echo esc_attr( (string) $sent_po ); ?>"
                                 data-sort-xero="<?php echo esc_attr( (string) $saved_xero ); ?>"
@@ -4701,13 +4702,13 @@ function wcfh_render_dashboard_page() {
                                 </th>
                                 <td>
                                     <a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>" target="_blank">
-                                        <strong><?php echo esc_html( $order->get_order_number() ); ?></strong>
+                                        <strong><?php echo esc_html( $display_order_number ); ?></strong>
                                     </a>
                                     <?php if ( $order->get_meta( '_wcfh_temporary_casa_shipment' ) && '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) : ?>
                                         <button type="button"
                                                 class="button button-small wcfh-reassign-dhl-btn"
                                                 data-order-id="<?php echo esc_attr( $order_id ); ?>"
-                                                data-order-number="<?php echo esc_attr( $order->get_order_number() ); ?>"
+                                                data-order-number="<?php echo esc_attr( $display_order_number ); ?>"
                                                 data-tracking="<?php echo esc_attr( $order->get_meta( '_wcfh_dhl_tracking' ) ); ?>"
                                                 data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_reassign_dhl_' . $order_id ) ); ?>"
                                                 style="min-height:22px;line-height:1;padding:2px 6px;margin-left:4px;font-size:10px;"
@@ -4899,7 +4900,7 @@ function wcfh_render_dashboard_page() {
                             } catch ( Throwable $row_err ) {
                                 ob_end_clean();
                                 // Show the failed order instead of silently dropping it from the list.
-                                echo '<tr class="wcfh-row-error"><td colspan="15" style="background:#fcf0f1;">Order <a href="' . esc_url( is_object( $order ) && method_exists( $order, 'get_edit_order_url' ) ? $order->get_edit_order_url() : '#' ) . '">#' . esc_html( is_object( $order ) && method_exists( $order, 'get_order_number' ) ? $order->get_order_number() : '?' ) . '</a> could not be displayed: ' . esc_html( $row_err->getMessage() ) . '</td></tr>';
+                                echo '<tr class="wcfh-row-error"><td colspan="15" style="background:#fcf0f1;">Order <a href="' . esc_url( is_object( $order ) && method_exists( $order, 'get_edit_order_url' ) ? $order->get_edit_order_url() : '#' ) . '">#' . esc_html( is_object( $order ) && method_exists( $order, 'get_order_number' ) ? wcfh_dhl_display_order_number( $order ) : '?' ) . '</a> could not be displayed: ' . esc_html( $row_err->getMessage() ) . '</td></tr>';
                             }
                         endforeach; ?>
                         <tr id="wcfh-no-matching-rows" style="display: none;">
