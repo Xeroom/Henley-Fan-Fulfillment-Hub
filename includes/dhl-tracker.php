@@ -1613,7 +1613,7 @@ add_action( 'wcfh_dhl_cron', function () {
 // Reads a delivery date (Y-m-d) from a DHL notification; '' if none, 'delivered' if already delivered.
 function wcfh_dhl_notification_date( $subject, $text, $sent_ts ) {
     $text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $subject . ' . ' . $text ) ) ) );
-    if ( preg_match( '/\b(?:has been|was) delivered\b/i', $text ) ) {
+    if ( preg_match( '/\b(?:has been|was) delivered\b|shipment\s+(?:has\s+)?been\s+delivered|delivery\s+(?:was\s+)?completed\b/i', $text ) ) {
         return 'delivered';
     }
     if ( preg_match( '/\btoday\b/i', $subject ) || preg_match( '/deliver\w*[^.]{0,40}\btoday\b|\btoday\b[^.]{0,40}deliver/i', $text ) ) {
@@ -1654,6 +1654,9 @@ function wcfh_dhl_notification_numbers( $subject, $text ) {
     $extracted = wcfh_dhl_extract_number( $content );
     if ( '' !== $extracted ) {
         $numbers = array_merge( $numbers, wcfh_dhl_identifier_variants( $extracted ) );
+    }
+    foreach ( wcfh_dhl_notification_waybills( $subject, $text ) as $waybill ) {
+        $numbers = array_merge( $numbers, wcfh_dhl_identifier_variants( $waybill ) );
     }
     return array_values( array_unique( $numbers ) );
 }
@@ -1846,7 +1849,7 @@ function wcfh_dhl_poll_notifications() {
     if ( ! wcfh_dhl_acquire_lock() ) {
         return new WP_Error( 'wcfh_dhl_busy', 'A Casa or DHL email check is already running. Please try again shortly.' );
     }
-    $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v6', false );
+    $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v7', false );
     $seen = (array) get_option( 'wcfh_dhl_seen_notif', array() );
     $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")' ) );
     if ( is_wp_error( $list ) ) {
@@ -2341,7 +2344,7 @@ function wcfh_dhl_poll_notifications() {
     update_option( 'wcfh_dhl_tracked', $tracked, false );
     update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
     if ( ! $placeholder_failed ) {
-        update_option( 'wcfh_dhl_notification_placeholders_v6', true, false );
+        update_option( 'wcfh_dhl_notification_placeholders_v7', true, false );
     }
     wcfh_dhl_release_lock();
     return 'Checked DHL notification emails: ' . $checked . ' new.' . ( $lines ? ' ' . implode( '; ', $lines ) . '.' : '' );
