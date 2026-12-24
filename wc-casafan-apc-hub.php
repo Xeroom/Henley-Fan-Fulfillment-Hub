@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.75
+ * Version: 2.46.77
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4642,6 +4642,11 @@ function wcfh_render_dashboard_page() {
                                 $wc_status     = strtolower( (string) $order->get_status() );
 
                                 $fulfillment_status = wcfh_get_order_fulfillment_status( $order );
+                                $dhl_tracking_display = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+                                $dhl_resolved_display = wcfh_dhl_tracked_row_for_identifier( $dhl_tracking_display );
+                                if ( ! empty( $dhl_resolved_display['number'] ) ) {
+                                    $dhl_tracking_display = (string) $dhl_resolved_display['number'];
+                                }
                                 $label_date_ts      = ( $apc_consignment || $apc_order_id ) ? wcfh_processed_label_timestamp( $order ) : 0;
                                 $casa_inv           = (string) $order->get_meta( '_wcfh_casa_invoice' );
                                 $casa_pi            = (string) $order->get_meta( '_wcfh_casa_proforma' );
@@ -4777,7 +4782,7 @@ function wcfh_render_dashboard_page() {
                                     <?php if ( $delivery_tag ) : ?><br><span class="wcfh-delivery-tag" style="display:inline-block;margin-top:4px;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span><?php endif; ?>
                                 </td>
                                 <td class="wcfh-status-cell">
-                                    <?php $dhl_tracking = (string) $order->get_meta( '_wcfh_dhl_tracking' ); if ( '' !== $dhl_tracking ) : ?>
+                                    <?php $dhl_tracking = $dhl_tracking_display; if ( '' !== $dhl_tracking ) : ?>
                                         <span style="display:inline-block; background:#2563eb; color:#fff; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             🚚 DHL shipped: <a href="<?php echo esc_url( wcfh_dhl_track_url( $dhl_tracking ) ); ?>" target="_blank" rel="noopener noreferrer" title="Track this shipment on the DHL website" style="color:#fff;text-decoration:underline;"><?php echo esc_html( $dhl_tracking ); ?></a>
                                         </span><br>
@@ -4794,8 +4799,19 @@ function wcfh_render_dashboard_page() {
                                             📋 DHL Waybill: <?php echo esc_html( $dhl_waybill ); ?>
                                         </span><br>
                                     <?php endif; ?>
+                                    <?php if ( '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) : ?>
+                                        <button type="button"
+                                                class="button button-small wcfh-remove-dhl-btn"
+                                                data-order-id="<?php echo esc_attr( $order_id ); ?>"
+                                                data-tracking="<?php echo esc_attr( $order->get_meta( '_wcfh_dhl_tracking' ) ); ?>"
+                                                data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_dhl_unlink_' . $order_id ) ); ?>"
+                                                style="background:#fcf0f1;color:#b32d2e;border-color:#f0b8bc;font-size:10px;min-height:22px;line-height:1.6;margin-bottom:4px;"
+                                                title="Remove DHL shipping information from this order">
+                                            ✕ Remove DHL info
+                                        </button><br>
+                                    <?php endif; ?>
                                     <?php $dhl_reassignment_note = (string) $order->get_meta( '_wcfh_dhl_reassignment_note' ); if ( '' !== $dhl_reassignment_note ) : ?>
-                                        <span style="display:inline-block; background:#fff6d6; color:#7a5200; border-left:3px solid #e0a800; padding:3px 6px; font-size:11px; margin-bottom:4px;">
+                                        <span class="wcfh-dhl-reassignment-note" style="display:inline-block; background:#fff6d6; color:#7a5200; border-left:3px solid #e0a800; padding:3px 6px; font-size:11px; margin-bottom:4px;">
                                             ↪ <?php echo esc_html( $dhl_reassignment_note ); ?>
                                         </span><br>
                                     <?php endif; ?>
@@ -5346,6 +5362,57 @@ function wcfh_render_dashboard_page() {
                 })
                 .catch(function(err) {
                     alert(err.message || 'The DHL shipment could not be reassigned.');
+                    btn.disabled = false;
+                });
+        });
+
+        document.addEventListener('click', function(e) {
+            const btn = e.target.closest('.wcfh-remove-dhl-btn');
+            if (!btn) return;
+            if (!window.confirm('Remove all DHL shipping information from this order? This will not delete the order.')) {
+                return;
+            }
+            btn.disabled = true;
+            const row = btn.closest('tr');
+            const body = new URLSearchParams();
+            body.append('action', 'wcfh_dhl_unlink_ajax');
+            body.append('nonce', btn.getAttribute('data-nonce'));
+            body.append('order_id', btn.getAttribute('data-order-id'));
+            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body })
+                .then(function(response) { return response.json(); })
+                .then(function(result) {
+                    if (!result || !result.success) {
+                        throw new Error(result && result.data && result.data.message ? result.data.message : 'The DHL information could not be removed.');
+                    }
+                    if (row) {
+                        row.querySelectorAll('.wcfh-remove-dhl-btn, .wcfh-status-cell > span').forEach(function(node) {
+                            if (node.classList.contains('wcfh-remove-dhl-btn') || /DHL shipped|DHL Waybill/.test(node.textContent || '')) {
+                                node.remove();
+                            }
+                        });
+                        const statusFlag = row.querySelector('.wcfh-fulfillment-flag-cell');
+                        if (statusFlag && result.data.fulfillment_flag) {
+                            statusFlag.innerHTML = result.data.fulfillment_flag;
+                        }
+                        row.querySelectorAll('.wcfh-delivery-tag').forEach(function(node) { node.remove(); });
+                        row.classList.remove('wcfh-st-dhl', 'wcfh-dhl-alt', 'wcfh-st-today', 'wcfh-delivery-today-alt', 'wcfh-st-dn', 'wcfh-st-label', 'wcfh-st-done');
+                        if (result.data.row_class) {
+                            row.classList.add(result.data.row_class);
+                        }
+                        row.querySelectorAll('.wcfh-reassign-dhl-btn').forEach(function(node) { node.remove(); });
+                        row.querySelectorAll('.wcfh-dhl-reassignment-note').forEach(function(node) { node.remove(); });
+                        row.dataset.fulfillmentStatus = result.data.fulfillment_status || 'unprocessed';
+                        row.dataset.sortFulfillment = result.data.fulfillment_label || 'Unprocessed';
+                        row.dataset.sortDhlDate = '';
+                        const shipDate = row.querySelector('.wcfh-dhl-ship-date-cell');
+                        if (shipDate) shipDate.textContent = '—';
+                        if (typeof refreshRowAlternation === 'function') refreshRowAlternation();
+                    }
+                    showAjaxNotice('success', result.data.message, 'DHL Shipping: ');
+                    applyFilters();
+                })
+                .catch(function(error) {
+                    alert(error.message || 'The DHL information could not be removed.');
                     btn.disabled = false;
                 });
         });
