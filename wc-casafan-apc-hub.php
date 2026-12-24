@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.90
+ * Version: 2.46.91
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4343,9 +4343,9 @@ function wcfh_render_dashboard_page() {
                 .wcfh-order-row.wcfh-st-dhl.wcfh-dhl-alt > th, .wcfh-order-row.wcfh-st-dhl.wcfh-dhl-alt > td { background:#bfdbfe !important; }
                 .wcfh-order-row.wcfh-st-today > th, .wcfh-order-row.wcfh-st-today > td { background:#e9d5ff !important; }
                 .wcfh-order-row.wcfh-st-today.wcfh-delivery-today-alt > th, .wcfh-order-row.wcfh-st-today.wcfh-delivery-today-alt > td { background:#ddc4f5 !important; }
-                .wcfh-order-row.wcfh-st-delivered > th, .wcfh-order-row.wcfh-st-delivered > td { background:#eadcff !important; }
-                .wcfh-order-row.wcfh-st-delivered.wcfh-delivered-alt > th, .wcfh-order-row.wcfh-st-delivered.wcfh-delivered-alt > td { background:#dcc5f5 !important; }
-                .wcfh-order-row.wcfh-st-delivered > th.check-column { box-shadow:inset 4px 0 0 #7e22ce; }
+                .wcfh-order-row.wcfh-st-delivered > th, .wcfh-order-row.wcfh-st-delivered > td { background:#c4a3e8 !important; }
+                .wcfh-order-row.wcfh-st-delivered.wcfh-delivered-alt > th, .wcfh-order-row.wcfh-st-delivered.wcfh-delivered-alt > td { background:#d3b8ef !important; }
+                .wcfh-order-row.wcfh-st-delivered > th.check-column { box-shadow:inset 4px 0 0 #6b21a8; }
                 .wcfh-order-row.wcfh-st-today > th.check-column { box-shadow:inset 4px 0 0 #7e22ce; }
                 .wcfh-order-row.wcfh-st-dhl > th.check-column { box-shadow:inset 4px 0 0 #2563eb; }
                 .wcfh-order-row.wcfh-today-labelled > th, .wcfh-order-row.wcfh-today-labelled > td { background:#fde4e2 !important; }
