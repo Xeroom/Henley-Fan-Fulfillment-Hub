@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.83
+ * Version: 2.46.84
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4148,6 +4148,9 @@ function wcfh_render_dashboard_page() {
         if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) ) {
             return true;
         }
+        if ( in_array( strtolower( (string) $order->get_status() ), array( 'checkout-draft', 'wc-checkout-draft' ), true ) ) {
+            return false;
+        }
         if ( ! $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
             return true;
         }
@@ -4659,13 +4662,18 @@ function wcfh_render_dashboard_page() {
                                 if ( '' === $dhl_ship_date && '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) {
                                     $dhl_ship_date = wcfh_dhl_ship_date_for_number( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
                                 }
+                                $dhl_delivery_date = (string) $order->get_meta( '_wcfh_dhl_delivery_date' );
+                                if ( '' === $dhl_delivery_date && '' !== $dhl_tracking_display ) {
+                                    $resolved_delivery = wcfh_dhl_tracked_row_for_identifier( $dhl_tracking_display );
+                                    $dhl_delivery_date = (string) ( $resolved_delivery['row']['delivery_date'] ?? '' );
+                                }
                         ?>
                             <tr class="wcfh-order-row<?php
                                 // Traffic light: red = selected, light amber = APC label, dark amber = + delivery note, green = completed.
                                 $delivery_tag = wcfh_dhl_delivery_tag( $order );
-                                if ( 'dhl_delivered' === $fulfillment_status ) {
+                                if ( 'dhl_delivered' === $fulfillment_status || ( $delivery_tag && 'unconfirmed' === $delivery_tag[0] ) ) {
                                     echo ' wcfh-st-delivered';
-                                } elseif ( $delivery_tag && 'today' === $delivery_tag[0] ) {
+                                } elseif ( $delivery_tag && in_array( $delivery_tag[0], array( 'today', 'later' ), true ) ) {
                                     echo ' wcfh-st-today';
                                     if ( ! in_array( (int) $order_id, $pinned_ids, true ) ) {
                                         echo ( $today_row_no++ % 2 ) ? ' wcfh-delivery-today-alt' : '';
@@ -4700,6 +4708,7 @@ function wcfh_render_dashboard_page() {
                                 data-sort-xero="<?php echo esc_attr( (string) $saved_xero ); ?>"
                                 data-sort-casa="<?php echo esc_attr( $casa_inv ); ?>"
                                 data-sort-dhl-date="<?php echo esc_attr( $dhl_ship_date ); ?>"
+                                data-sort-delivery-date="<?php echo esc_attr( $dhl_delivery_date ); ?>"
                                 data-sort-fulfillment="<?php echo esc_attr( wcfh_get_fulfillment_statuses()[ $fulfillment_status ] ?? $fulfillment_status ); ?>"
                                 data-fulfillment-status="<?php echo esc_attr( $fulfillment_status ); ?>">
                                 <th scope="row" class="check-column">
@@ -4977,6 +4986,17 @@ function wcfh_render_dashboard_page() {
                 const aDelivered = a.classList.contains('wcfh-st-delivered');
                 const bDelivered = b.classList.contains('wcfh-st-delivered');
                 if (aDelivered !== bDelivered) return aDelivered ? -1 : 1;
+                if (aDelivered) {
+                    return naturalCollator.compare(b.dataset.sortDeliveryDate || '', a.dataset.sortDeliveryDate || '')
+                        || naturalCollator.compare(b.dataset.sortOrder || '', a.dataset.sortOrder || '');
+                }
+                const aScheduled = a.classList.contains('wcfh-st-today');
+                const bScheduled = b.classList.contains('wcfh-st-today');
+                if (aScheduled !== bScheduled) return aScheduled ? -1 : 1;
+                if (aScheduled) {
+                    return naturalCollator.compare(a.dataset.sortDeliveryDate || '', b.dataset.sortDeliveryDate || '')
+                        || naturalCollator.compare(b.dataset.sortOrder || '', a.dataset.sortOrder || '');
+                }
                 const aDhl = a.classList.contains('wcfh-st-dhl');
                 const bDhl = b.classList.contains('wcfh-st-dhl');
                 if (aDhl !== bDhl) return aDhl ? -1 : 1;
@@ -5095,6 +5115,17 @@ function wcfh_render_dashboard_page() {
                 const aDelivered = a.classList.contains('wcfh-st-delivered');
                 const bDelivered = b.classList.contains('wcfh-st-delivered');
                 if (aDelivered !== bDelivered) return aDelivered ? -1 : 1;
+                if (aDelivered) {
+                    return naturalCollator.compare(b.dataset.sortDeliveryDate || '', a.dataset.sortDeliveryDate || '')
+                        || naturalCollator.compare(b.dataset.sortOrder || '', a.dataset.sortOrder || '');
+                }
+                const aScheduled = a.classList.contains('wcfh-st-today');
+                const bScheduled = b.classList.contains('wcfh-st-today');
+                if (aScheduled !== bScheduled) return aScheduled ? -1 : 1;
+                if (aScheduled) {
+                    return naturalCollator.compare(a.dataset.sortDeliveryDate || '', b.dataset.sortDeliveryDate || '')
+                        || naturalCollator.compare(b.dataset.sortOrder || '', a.dataset.sortOrder || '');
+                }
                 const aDhl = a.classList.contains('wcfh-st-dhl');
                 const bDhl = b.classList.contains('wcfh-st-dhl');
                 if (aDhl !== bDhl) return aDhl ? -1 : 1;
