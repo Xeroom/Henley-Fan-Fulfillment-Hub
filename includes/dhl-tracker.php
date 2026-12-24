@@ -542,11 +542,20 @@ function wcfh_dhl_part_html( $part ) {
 
 function wcfh_dhl_page_links( $html, $base_url = '' ) {
     $links = array();
-    if ( ! preg_match_all( '/<a\b[^>]*href=(["\'])(.*?)\1[^>]*>(.*?)<\/a>/is', (string) $html, $matches, PREG_SET_ORDER ) ) {
-        return $links;
+    $found = array();
+    $html = str_replace( array( '\\/', '\\u0026', '\\u003d', '\\u002d' ), array( '/', '&', '=', '-' ), (string) $html );
+    if ( preg_match_all( '/<a\b[^>]*href=(["\'])(.*?)\1[^>]*>(.*?)<\/a>/is', (string) $html, $matches, PREG_SET_ORDER ) ) {
+        foreach ( $matches as $match ) {
+            $found[] = array( $match[2], wp_strip_all_tags( $match[3] ) );
+        }
     }
-    foreach ( $matches as $match ) {
-        $href = trim( html_entity_decode( (string) $match[2], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+    if ( preg_match_all( '~(?:https?:)?//[A-Za-z0-9._\~:/?\#\[\]@!$&()*+,;=%-]+~i', (string) $html, $raw_urls ) ) {
+        foreach ( $raw_urls[0] as $raw_url ) {
+            $found[] = array( stripslashes( html_entity_decode( $raw_url, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ), '' );
+        }
+    }
+    foreach ( $found as $match ) {
+        $href = trim( html_entity_decode( (string) $match[0], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
         if ( preg_match( '#^//#', $href ) ) {
             $href = 'https:' . $href;
         } elseif ( '' !== $base_url && ! preg_match( '#^https?://#i', $href ) ) {
@@ -558,10 +567,18 @@ function wcfh_dhl_page_links( $html, $base_url = '' ) {
         }
         $links[] = array(
             'url'  => $href,
-            'text' => trim( preg_replace( '/\s+/', ' ', wp_strip_all_tags( $match[3] ) ) ),
+            'text' => trim( preg_replace( '/\s+/', ' ', wp_strip_all_tags( $match[1] ) ) ),
         );
     }
-    return $links;
+    $unique = array();
+    foreach ( $links as $link ) {
+        if ( ! isset( $unique[ $link['url'] ] ) ) {
+            $unique[ $link['url'] ] = $link;
+        } elseif ( '' !== $link['text'] ) {
+            $unique[ $link['url'] ]['text'] = trim( $unique[ $link['url'] ]['text'] . ' ' . $link['text'] );
+        }
+    }
+    return array_values( $unique );
 }
 
 function wcfh_dhl_absolute_tracking_url( $url, $base_url ) {
@@ -619,7 +636,7 @@ function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable
         }
     }
     if ( '' === $first_url ) {
-        return '';
+        $first_url = 'https://www.dhl.com/de-de/home/tracking.html?tracking-id=' . rawurlencode( preg_replace( '/[^A-Za-z0-9]/', '', (string) $tracking ) );
     }
     $first_effective_url = $first_url;
     $first_page = wcfh_dhl_fetch_tracking_page( $first_url, $first_effective_url, $retryable );
@@ -628,7 +645,17 @@ function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable
     }
     $target_url = '';
     foreach ( wcfh_dhl_page_links( $first_page, $first_effective_url ) as $link ) {
-        if ( preg_match( '/shipment\s+tracking\s+abroad|sendungsverfolgung\s+(?:im\s+)?ausland|tracking\s+international/i', $link['text'] ) ) {
+        $candidate_url_number = '';
+        if ( preg_match( '/(?:tracking-id|trackingNumber|trackingnumber|waybill)=(\d{8,12})(?!\d)/i', $link['url'], $url_match ) ) {
+            $candidate_url_number = $url_match[1];
+        }
+        if (
+            preg_match( '/shipment\s+tracking\s+abroad|sendungsverfolgung\s+(?:im\s+)?ausland|tracking\s+international/i', $link['text'] )
+            || (
+                '' !== $candidate_url_number
+                && wcfh_dhl_identifier_key( $candidate_url_number ) !== $tracking_key
+            )
+        ) {
             $target_url = $link['url'];
             break;
         }
@@ -1589,7 +1616,18 @@ function wcfh_dhl_poll_mailbox() {
         return $list;
     }
     $seen                  = (array) get_option( 'wcfh_dhl_seen_msgs2', array() );
-    $rescan_seen_waybills  = ! (bool) get_option( 'wcfh_dhl_waybill_link_migration_done', false );
+    $waybill_migration_version = '2';
+    $stored_migration_version  = (string) get_option( 'wcfh_dhl_waybill_link_migration_done', '' );
+    $rescan_seen_waybills      = $stored_migration_version !== $waybill_migration_version;
+    if (
+        $rescan_seen_waybills
+        && (string) get_option( 'wcfh_dhl_waybill_migration_active_version', '' ) !== $waybill_migration_version
+    ) {
+        delete_option( 'wcfh_dhl_waybill_migration_pending' );
+        delete_option( 'wcfh_dhl_waybill_migration_token' );
+        delete_option( 'wcfh_dhl_waybill_migration_listed' );
+        update_option( 'wcfh_dhl_waybill_migration_active_version', $waybill_migration_version, false );
+    }
     $retry_msg_ids          = array_values( array_filter( array_map( 'strval', (array) get_option( 'wcfh_dhl_waybill_retry_msgs', array() ) ) ) );
     $migration_pending      = array_values( array_filter( array_map( 'strval', (array) get_option( 'wcfh_dhl_waybill_migration_pending', array() ) ) ) );
     $migration_listed       = (bool) get_option( 'wcfh_dhl_waybill_migration_listed', false );
@@ -1773,7 +1811,7 @@ function wcfh_dhl_poll_mailbox() {
     update_option( 'wcfh_dhl_waybill_retry_msgs', array_values( array_unique( $retry_msg_ids ) ), false );
     update_option( 'wcfh_dhl_waybill_migration_pending', $migration_pending, false );
     if ( $rescan_seen_waybills && $migration_listed && empty( $migration_pending ) && empty( $retry_msg_ids ) ) {
-        update_option( 'wcfh_dhl_waybill_link_migration_done', '1', false );
+        update_option( 'wcfh_dhl_waybill_link_migration_done', $waybill_migration_version, false );
         delete_option( 'wcfh_dhl_waybill_migration_token' );
     }
     return $count;
