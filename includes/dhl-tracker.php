@@ -1830,11 +1830,20 @@ function wcfh_dhl_delivery_tag( $order ) {
         if ( ! empty( $row['delivered'] ) ) {
             $date = (string) ( $row['delivery_date'] ?? '' );
         }
+
     }
-    if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) || 'completed' === $order->get_status() ) {
+    if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) ) {
         return null;
     }
+    $delivered = wcfh_dhl_order_is_delivered( $order );
     $today = wp_date( 'Y-m-d' );
+    if ( $delivered ) {
+        return array( $date === $today ? 'today' : 'delivered', 'Delivered ' . wp_date( 'd M Y', strtotime( $date . ' 12:00:00' ) ) );
+    }
+    if ( 'completed' === $order->get_status() ) {
+        return null;
+    }
+
     if ( $date < $today ) {
         return null;
     }
@@ -1842,6 +1851,15 @@ function wcfh_dhl_delivery_tag( $order ) {
         return array( 'today', 'Delivery today' );
     }
     return array( 'later', 'Delivery on ' . wp_date( 'l jS', strtotime( $date . ' 12:00:00' ) ) );
+}
+
+function wcfh_dhl_order_is_delivered( $order ) {
+    if ( $order->get_meta( '_wcfh_dhl_delivered' ) ) {
+        return true;
+    }
+    $tracking = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+    $resolved = wcfh_dhl_tracked_row_for_identifier( $tracking );
+    return ! empty( $resolved['row']['delivered'] );
 }
 
 // Reads DHL's own notification emails and records the delivery day on the matching order. Returns a summary or WP_Error.

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.80
+ * Version: 2.46.81
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4779,8 +4779,13 @@ function wcfh_render_dashboard_page() {
                                 <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M y', $label_date_ts ) ) : '—'; ?></td>
                                 <td class="wcfh-dhl-ship-date-cell"><?php $dhl_ship_dt = DateTime::createFromFormat( '!Y-m-d', $dhl_ship_date, wp_timezone() ); echo $dhl_ship_dt ? esc_html( $dhl_ship_dt->format( 'd M y' ) ) : '—'; ?></td>
                                 <td class="wcfh-fulfillment-flag-cell">
-                                    <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
-                                    <?php if ( $delivery_tag ) : ?><br><span class="wcfh-delivery-tag" style="display:inline-block;margin-top:4px;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span><?php endif; ?>
+                                    <?php if ( 'dhl_delivered' === $fulfillment_status && $delivery_tag ) : ?>
+                                        <span class="wcfh-fulfillment-flag wcfh-delivered-flag" style="display:inline-block;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span>
+                                    <?php elseif ( $delivery_tag ) : ?>
+                                        <span class="wcfh-delivery-tag" style="display:inline-block;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span>
+                                    <?php else : ?>
+                                        <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
+                                    <?php endif; ?>
                                 </td>
                                 <td class="wcfh-status-cell">
                                     <?php $dhl_tracking = $dhl_tracking_display; if ( '' !== $dhl_tracking ) : ?>
@@ -7095,6 +7100,7 @@ function wcfh_get_fulfillment_statuses() {
         'shipped'     => 'Order shipped from Casa',
         'dhl_unmatched' => 'Shipped but no matching HFC order no',
         'dhl_shipped' => 'DHL shipped',
+        'dhl_delivered' => 'DHL delivered',
         'arrived'     => 'Order arrived at Office',
         'despatch'    => 'Despatch',
         'collected'   => 'Collected',
@@ -7104,6 +7110,9 @@ function wcfh_get_fulfillment_statuses() {
 
 function wcfh_get_order_fulfillment_status( $order ) {
     $status = wcfh_get_order_base_fulfillment_status( $order );
+    if ( wcfh_dhl_order_is_delivered( $order ) ) {
+        return 'dhl_delivered';
+    }
     // DHL tracking on the order means at least "DHL shipped", whatever earlier stage is stored.
     if ( '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) && 'dhl_unmatched' !== $status ) {
         $order_of = array_keys( wcfh_get_fulfillment_statuses() );
@@ -7144,6 +7153,7 @@ function wcfh_get_fulfillment_flag_html( $status ) {
         'shipped'     => array( '#fef3c7', '#b45309' ),
         'dhl_unmatched' => array( '#2563eb', '#ffffff' ),
         'dhl_shipped' => array( '#2563eb', '#ffffff' ),
+        'dhl_delivered' => array( '#7e22ce', '#ffffff' ),
         'arrived'     => array( '#ede9fe', '#6d28d9' ),
         'despatch'    => array( '#d1fae5', '#047857' ),
         'collected'   => array( '#047857', '#ffffff' ),
