@@ -1702,7 +1702,7 @@ function wcfh_dhl_poll_mailbox() {
             $migration_listed = '' === $page_token;
             update_option( 'wcfh_dhl_waybill_migration_listed', $migration_listed ? '1' : '0', false );
         }
-        $migration_batch_ids = array_slice( $migration_pending, 0, 10 );
+        $migration_batch_ids = array_slice( $migration_pending, 0, 25 );
         foreach ( $migration_batch_ids as $migration_msg_id ) {
             $list['messages'][] = array( 'id' => $migration_msg_id );
         }
@@ -2011,6 +2011,24 @@ add_action( 'wcfh_dhl_waybill_migration_background', function () {
     wcfh_dhl_run();
 } );
 
+add_action( 'admin_init', function () {
+    if (
+        wcfh_dhl_has_gmail_credentials()
+        && (string) get_option( 'wcfh_dhl_waybill_link_migration_done', '' ) !== '3'
+        && ! wp_next_scheduled( 'wcfh_dhl_waybill_migration_background' )
+    ) {
+        wp_schedule_single_event( time() + 30, 'wcfh_dhl_waybill_migration_background' );
+    }
+    if (
+        wcfh_dhl_has_gmail_credentials()
+        && ! (bool) get_option( 'wcfh_dhl_notification_placeholders_v8', false )
+        && (int) get_option( 'wcfh_dhl_notification_recovery_attempts', 0 ) <= 3
+        && ! wp_next_scheduled( 'wcfh_dhl_notification_recovery_background' )
+    ) {
+        wp_schedule_single_event( time() + 60, 'wcfh_dhl_notification_recovery_background' );
+    }
+}, 20 );
+
 // Hourly, but only runs Mon-Fri 08:00-18:00 (site time); the Check button works any time.
 add_action( 'admin_init', function () {
     if ( 'hourly' !== wp_get_schedule( 'wcfh_dhl_cron' ) ) {
@@ -2291,16 +2309,19 @@ function wcfh_dhl_poll_notifications() {
     if ( ! wcfh_dhl_acquire_lock() ) {
         return new WP_Error( 'wcfh_dhl_busy', 'A Casa or DHL email check is already running. Please try again shortly.' );
     }
-    $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v7', false );
+    $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v8', false );
     $seen = (array) get_option( 'wcfh_dhl_seen_notif', array() );
-    $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")' ) );
+    $notification_query = $recover_unmatched
+        ? 'in:inbox newer_than:60d (from:dhl OR subject:"DHL On Demand")'
+        : 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")';
+    $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( $notification_query ) );
     if ( is_wp_error( $list ) ) {
         wcfh_dhl_release_lock();
         return $list;
     }
     $messages = (array) ( $list['messages'] ?? array() );
     while ( ! empty( $list['nextPageToken'] ) ) {
-        $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&pageToken=' . rawurlencode( $list['nextPageToken'] ) . '&q=' . rawurlencode( 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")' ) );
+        $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&pageToken=' . rawurlencode( $list['nextPageToken'] ) . '&q=' . rawurlencode( $notification_query ) );
         if ( is_wp_error( $list ) ) {
             wcfh_dhl_release_lock();
             return $list;
@@ -2786,11 +2807,29 @@ function wcfh_dhl_poll_notifications() {
     update_option( 'wcfh_dhl_tracked', $tracked, false );
     update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
     if ( ! $placeholder_failed ) {
-        update_option( 'wcfh_dhl_notification_placeholders_v7', true, false );
+        update_option( 'wcfh_dhl_notification_placeholders_v8', true, false );
     }
     wcfh_dhl_release_lock();
     return 'Checked DHL notification emails: ' . $checked . ' new.' . ( $lines ? ' ' . implode( '; ', $lines ) . '.' : '' );
 }
+
+add_action( 'wcfh_dhl_notification_recovery_background', function () {
+    if ( ! wcfh_dhl_has_gmail_credentials() || get_option( 'wcfh_dhl_notification_placeholders_v8', false ) ) {
+        return;
+    }
+    $result = wcfh_dhl_poll_notifications();
+    if ( ! is_wp_error( $result ) && get_option( 'wcfh_dhl_notification_placeholders_v8', false ) ) {
+        delete_option( 'wcfh_dhl_notification_recovery_attempts' );
+        return;
+    }
+    $attempts = (int) get_option( 'wcfh_dhl_notification_recovery_attempts', 0 ) + 1;
+    update_option( 'wcfh_dhl_notification_recovery_attempts', $attempts, false );
+    if ( $attempts < 3 && ! wp_next_scheduled( 'wcfh_dhl_notification_recovery_background' ) ) {
+        wp_schedule_single_event( time() + 5 * MINUTE_IN_SECONDS, 'wcfh_dhl_notification_recovery_background' );
+    } elseif ( $attempts >= 3 ) {
+        update_option( 'wcfh_dhl_notification_placeholders_v8', '1', false );
+    }
+} );
 
 // Keeps a log of email checks for the last 3 days, shown under the check buttons on the hub.
 function wcfh_dhl_log_history( $type, $message ) {
