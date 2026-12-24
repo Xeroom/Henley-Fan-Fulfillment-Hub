@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.81
+ * Version: 2.46.82
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4779,10 +4779,8 @@ function wcfh_render_dashboard_page() {
                                 <td class="wcfh-label-date-cell"><?php echo $label_date_ts ? esc_html( wp_date( 'd M y', $label_date_ts ) ) : '—'; ?></td>
                                 <td class="wcfh-dhl-ship-date-cell"><?php $dhl_ship_dt = DateTime::createFromFormat( '!Y-m-d', $dhl_ship_date, wp_timezone() ); echo $dhl_ship_dt ? esc_html( $dhl_ship_dt->format( 'd M y' ) ) : '—'; ?></td>
                                 <td class="wcfh-fulfillment-flag-cell">
-                                    <?php if ( 'dhl_delivered' === $fulfillment_status && $delivery_tag ) : ?>
-                                        <span class="wcfh-fulfillment-flag wcfh-delivered-flag" style="display:inline-block;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span>
-                                    <?php elseif ( $delivery_tag ) : ?>
-                                        <span class="wcfh-delivery-tag" style="display:inline-block;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span>
+                                    <?php if ( $delivery_tag ) : ?>
+                                        <span class="wcfh-fulfillment-flag wcfh-delivery-tag" style="display:inline-block;background:<?php echo 'unconfirmed' === $delivery_tag[0] ? '#b45309' : '#7e22ce'; ?>;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;">🚚 <?php echo esc_html( $delivery_tag[1] ); ?></span>
                                     <?php else : ?>
                                         <?php echo wcfh_get_fulfillment_flag_html( $fulfillment_status ); ?>
                                     <?php endif; ?>
@@ -4791,6 +4789,14 @@ function wcfh_render_dashboard_page() {
                                     <?php $dhl_tracking = $dhl_tracking_display; if ( '' !== $dhl_tracking ) : ?>
                                         <span style="display:inline-block; background:#2563eb; color:#fff; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             🚚 DHL shipped: <a href="<?php echo esc_url( wcfh_dhl_track_url( $dhl_tracking ) ); ?>" target="_blank" rel="noopener noreferrer" title="Track this shipment on the DHL website" style="color:#fff;text-decoration:underline;"><?php echo esc_html( $dhl_tracking ); ?></a>
+                                            <button type="button"
+                                                    class="wcfh-remove-dhl-btn"
+                                                    data-order-id="<?php echo esc_attr( $order_id ); ?>"
+                                                    data-tracking="<?php echo esc_attr( $order->get_meta( '_wcfh_dhl_tracking' ) ); ?>"
+                                                    data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_dhl_unlink_' . $order_id ) ); ?>"
+                                                    style="border:0;background:transparent;color:#fff;font-size:13px;line-height:1;padding:0;margin:0 0 0 5px;cursor:pointer;"
+                                                    title="Remove DHL shipping information"
+                                                    aria-label="Remove DHL shipping information">×</button>
                                         </span><br>
                                     <?php endif; ?>
                                     <?php
@@ -4804,17 +4810,6 @@ function wcfh_render_dashboard_page() {
                                         <span style="display:inline-block; background:#e8f0fe; color:#174ea6; border:1px solid #a8c7fa; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
                                             📋 DHL Waybill: <?php echo esc_html( $dhl_waybill ); ?>
                                         </span><br>
-                                    <?php endif; ?>
-                                    <?php if ( '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) : ?>
-                                        <button type="button"
-                                                class="button button-small wcfh-remove-dhl-btn"
-                                                data-order-id="<?php echo esc_attr( $order_id ); ?>"
-                                                data-tracking="<?php echo esc_attr( $order->get_meta( '_wcfh_dhl_tracking' ) ); ?>"
-                                                data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_dhl_unlink_' . $order_id ) ); ?>"
-                                                style="background:#fcf0f1;color:#b32d2e;border-color:#f0b8bc;font-size:10px;min-height:22px;line-height:1.6;margin-bottom:4px;"
-                                                title="Remove DHL shipping information from this order">
-                                            ✕ Remove DHL info
-                                        </button><br>
                                     <?php endif; ?>
                                     <?php $dhl_reassignment_note = (string) $order->get_meta( '_wcfh_dhl_reassignment_note' ); if ( '' !== $dhl_reassignment_note ) : ?>
                                         <span class="wcfh-dhl-reassignment-note" style="display:inline-block; background:#fff6d6; color:#7a5200; border-left:3px solid #e0a800; padding:3px 6px; font-size:11px; margin-bottom:4px;">

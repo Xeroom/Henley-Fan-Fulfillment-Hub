@@ -1845,7 +1845,7 @@ function wcfh_dhl_delivery_tag( $order ) {
     }
 
     if ( $date < $today ) {
-        return null;
+        return array( 'unconfirmed', 'Delivery unconfirmed ' . wp_date( 'd M Y', strtotime( $date . ' 12:00:00' ) ) );
     }
     if ( $date === $today ) {
         return array( 'today', 'Delivery today' );
