@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.82
+ * Version: 2.46.83
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4329,6 +4329,9 @@ function wcfh_render_dashboard_page() {
                 .wcfh-order-row.wcfh-st-dhl.wcfh-dhl-alt > th, .wcfh-order-row.wcfh-st-dhl.wcfh-dhl-alt > td { background:#bfdbfe !important; }
                 .wcfh-order-row.wcfh-st-today > th, .wcfh-order-row.wcfh-st-today > td { background:#e9d5ff !important; }
                 .wcfh-order-row.wcfh-st-today.wcfh-delivery-today-alt > th, .wcfh-order-row.wcfh-st-today.wcfh-delivery-today-alt > td { background:#ddc4f5 !important; }
+                .wcfh-order-row.wcfh-st-delivered > th, .wcfh-order-row.wcfh-st-delivered > td { background:#eadcff !important; }
+                .wcfh-order-row.wcfh-st-delivered.wcfh-delivered-alt > th, .wcfh-order-row.wcfh-st-delivered.wcfh-delivered-alt > td { background:#dcc5f5 !important; }
+                .wcfh-order-row.wcfh-st-delivered > th.check-column { box-shadow:inset 4px 0 0 #7e22ce; }
                 .wcfh-order-row.wcfh-st-today > th.check-column { box-shadow:inset 4px 0 0 #7e22ce; }
                 .wcfh-order-row.wcfh-st-dhl > th.check-column { box-shadow:inset 4px 0 0 #2563eb; }
                 .wcfh-order-row.wcfh-today-labelled > th, .wcfh-order-row.wcfh-today-labelled > td { background:#fde4e2 !important; }
@@ -4660,7 +4663,9 @@ function wcfh_render_dashboard_page() {
                             <tr class="wcfh-order-row<?php
                                 // Traffic light: red = selected, light amber = APC label, dark amber = + delivery note, green = completed.
                                 $delivery_tag = wcfh_dhl_delivery_tag( $order );
-                                if ( $delivery_tag && 'today' === $delivery_tag[0] ) {
+                                if ( 'dhl_delivered' === $fulfillment_status ) {
+                                    echo ' wcfh-st-delivered';
+                                } elseif ( $delivery_tag && 'today' === $delivery_tag[0] ) {
                                     echo ' wcfh-st-today';
                                     if ( ! in_array( (int) $order_id, $pinned_ids, true ) ) {
                                         echo ( $today_row_no++ % 2 ) ? ' wcfh-delivery-today-alt' : '';
@@ -4940,18 +4945,56 @@ function wcfh_render_dashboard_page() {
         }
         function refreshRowAlternation() {
             const allRows = Array.from(document.querySelectorAll('tr.wcfh-order-row'));
-            const pinnedRows = allRows.filter(function(row) { return row.classList.contains('wcfh-today-labelled'); });
-            const regularRows = allRows.filter(function(row) { return !row.classList.contains('wcfh-today-labelled'); });
+            const pinnedRows = allRows.filter(function(row) { return row.style.display !== 'none' && row.classList.contains('wcfh-today-labelled'); });
+            const regularRows = allRows.filter(function(row) { return row.style.display !== 'none' && !row.classList.contains('wcfh-today-labelled'); });
             regularRows.filter(function(row) { return row.classList.contains('wcfh-st-dhl'); }).forEach(function(row, index) {
                 row.classList.toggle('wcfh-dhl-alt', index % 2 === 1);
+            });
+            regularRows.filter(function(row) { return row.classList.contains('wcfh-st-delivered'); }).forEach(function(row, index) {
+                row.classList.toggle('wcfh-delivered-alt', index % 2 === 1);
             });
             regularRows.filter(function(row) { return row.classList.contains('wcfh-st-today'); }).forEach(function(row, index) {
                 row.classList.toggle('wcfh-delivery-today-alt', index % 2 === 1);
             });
             pinnedRows.forEach(function(row, index) {
-                row.classList.remove('wcfh-dhl-alt', 'wcfh-delivery-today-alt');
+                row.classList.remove('wcfh-dhl-alt', 'wcfh-delivery-today-alt', 'wcfh-delivered-alt');
                 row.classList.toggle('wcfh-today-alt', index % 2 === 1);
             });
+        }
+        function restoreDefaultRowOrder() {
+            const allRows = Array.from(document.querySelectorAll('tr.wcfh-order-row'));
+            const tbody = allRows.length ? allRows[0].parentNode : null;
+            if (!tbody) return;
+            const emptyRow = tbody.querySelector('#wcfh-no-matching-rows');
+            const compare = function(a, b) {
+                if (activeSortKey) {
+                    const aValue = a.dataset[activeSortKey] || '';
+                    const bValue = b.dataset[activeSortKey] || '';
+                    if (!aValue && bValue) return 1;
+                    if (aValue && !bValue) return -1;
+                    return naturalCollator.compare(aValue, bValue) * (activeSortDirection === 'asc' ? 1 : -1);
+                }
+                const aDelivered = a.classList.contains('wcfh-st-delivered');
+                const bDelivered = b.classList.contains('wcfh-st-delivered');
+                if (aDelivered !== bDelivered) return aDelivered ? -1 : 1;
+                const aDhl = a.classList.contains('wcfh-st-dhl');
+                const bDhl = b.classList.contains('wcfh-st-dhl');
+                if (aDhl !== bDhl) return aDhl ? -1 : 1;
+                if (aDhl) {
+                    const aDate = a.dataset.sortDhlDate || '';
+                    const bDate = b.dataset.sortDhlDate || '';
+                    if (aDate !== bDate) {
+                        if (!aDate) return 1;
+                        if (!bDate) return -1;
+                        return naturalCollator.compare(aDate, bDate);
+                    }
+                }
+                return naturalCollator.compare(b.dataset.sortOrder || '', a.dataset.sortOrder || '');
+            };
+            const pinnedRows = allRows.filter(function(row) { return row.classList.contains('wcfh-today-labelled'); }).sort(compare);
+            const regularRows = allRows.filter(function(row) { return !row.classList.contains('wcfh-today-labelled'); }).sort(compare);
+            pinnedRows.concat(regularRows).forEach(function(row) { tbody.insertBefore(row, emptyRow); });
+            refreshRowAlternation();
         }
         (function() {
             const sel = document.getElementById('wcfh-pin-select-all');
@@ -5007,7 +5050,7 @@ function wcfh_render_dashboard_page() {
                         while (anchor && rows.indexOf(anchor) !== -1) { anchor = anchor.nextElementSibling; }
                         rows.forEach(function(r) { r.parentNode.insertBefore(r, anchor); });
                         const pinned = document.querySelectorAll('tr.wcfh-today-labelled');
-                        refreshRowAlternation();
+                        restoreDefaultRowOrder();
                         const counter = removeTicked ? removeTicked.parentNode.querySelector('strong') : null;
                         if (counter) { counter.textContent = pinned.length; }
                     });
@@ -5049,6 +5092,9 @@ function wcfh_render_dashboard_page() {
 
         if (orderRows.length > 0) {
             const compareDefaultRows = function(a, b) {
+                const aDelivered = a.classList.contains('wcfh-st-delivered');
+                const bDelivered = b.classList.contains('wcfh-st-delivered');
+                if (aDelivered !== bDelivered) return aDelivered ? -1 : 1;
                 const aDhl = a.classList.contains('wcfh-st-dhl');
                 const bDhl = b.classList.contains('wcfh-st-dhl');
                 if (aDhl !== bDhl) return aDhl ? -1 : 1;
@@ -5177,7 +5223,7 @@ function wcfh_render_dashboard_page() {
             if (emptyFilterRow) {
                 emptyFilterRow.style.display = (orderRows.length > 0 && visibleCount === 0) ? '' : 'none';
             }
-
+            refreshRowAlternation();
             syncSelectAllCheckbox();
         }
 
@@ -5396,7 +5442,7 @@ function wcfh_render_dashboard_page() {
                             statusFlag.innerHTML = result.data.fulfillment_flag;
                         }
                         row.querySelectorAll('.wcfh-delivery-tag').forEach(function(node) { node.remove(); });
-                        row.classList.remove('wcfh-st-dhl', 'wcfh-dhl-alt', 'wcfh-st-today', 'wcfh-delivery-today-alt', 'wcfh-st-dn', 'wcfh-st-label', 'wcfh-st-done');
+                        row.classList.remove('wcfh-st-delivered', 'wcfh-delivered-alt', 'wcfh-st-dhl', 'wcfh-dhl-alt', 'wcfh-st-today', 'wcfh-delivery-today-alt', 'wcfh-st-dn', 'wcfh-st-label', 'wcfh-st-done');
                         if (result.data.row_class) {
                             row.classList.add(result.data.row_class);
                         }
@@ -5409,6 +5455,7 @@ function wcfh_render_dashboard_page() {
                         if (shipDate) shipDate.textContent = '—';
                         if (typeof refreshRowAlternation === 'function') refreshRowAlternation();
                     }
+                    restoreDefaultRowOrder();
                     showAjaxNotice('success', result.data.message, 'DHL Shipping: ');
                     applyFilters();
                 })
