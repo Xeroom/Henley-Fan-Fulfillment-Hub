@@ -30,6 +30,13 @@ function wcfh_dhl_settings() {
     ) );
 }
 
+function wcfh_dhl_has_gmail_credentials() {
+    $settings = wcfh_dhl_settings();
+    return '' !== trim( (string) ( $settings['client_id'] ?? '' ) )
+        && '' !== trim( (string) ( $settings['client_secret'] ?? '' ) )
+        && '' !== trim( (string) get_option( 'wcfh_dhl_refresh_token' ) );
+}
+
 function wcfh_dhl_redirect_uri() {
     return admin_url( 'admin-post.php?action=wcfh_dhl_oauth' );
 }
@@ -474,6 +481,9 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true, $know
 // ---- Gmail (read-only OAuth) ----
 
 function wcfh_dhl_gmail_token() {
+    if ( ! wcfh_dhl_has_gmail_credentials() ) {
+        return new WP_Error( 'wcfh_dhl', 'Gmail is not connected.' );
+    }
     $cached = get_transient( 'wcfh_dhl_access_token' );
     if ( $cached ) {
         return $cached;
@@ -624,6 +634,29 @@ function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable
     return '';
 }
 
+function wcfh_dhl_waybill_in_tracking_page( $html, $tracking ) {
+    $tracking_key = wcfh_dhl_identifier_key( $tracking );
+    $decoded      = str_replace( array( '\\/', '\\u0026', '\\u003d', '\\u002d' ), array( '/', '&', '=', '-' ), (string) $html );
+    $patterns     = array(
+        '/["\'](?:waybill|waybillNumber|shipmentNumber|consignmentNumber)["\']\s*:\s*["\']?(\d{8,12})["\']?(?!\d)/i',
+        '/\b(?:waybill|shipment\s+(?:number|no\.?)|consignment\s+(?:number|no\.?))\s*(?:[:\-]|\b(?:is|is number))\s*(\d{8,12})(?!\d)/i',
+        '/["\'](?:tracking-id|trackingNumber|trackingnumber)["\']\s*:\s*["\']?(\d{8,12})["\']?(?!\d)/i',
+        '/[?&](?:tracking-id|trackingNumber|trackingnumber|waybill)=(\d{8,12})(?!\d)/i',
+    );
+    foreach ( $patterns as $pattern ) {
+        if ( ! preg_match_all( $pattern, $decoded, $matches ) ) {
+            continue;
+        }
+        foreach ( array_reverse( $matches[1] ) as $candidate ) {
+            $candidate = trim( (string) $candidate );
+            if ( preg_match( '/^\d{8,12}$/', $candidate ) && wcfh_dhl_identifier_key( $candidate ) !== $tracking_key ) {
+                return $candidate;
+            }
+        }
+    }
+    return '';
+}
+
 function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable = false ) {
     $retryable = false;
     $tracking_key = wcfh_dhl_identifier_key( $tracking );
@@ -644,7 +677,13 @@ function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable
         return '';
     }
     $target_url = '';
-    foreach ( wcfh_dhl_page_links( $first_page, $first_effective_url ) as $link ) {
+    $target_waybill = '';
+    $embedded_waybill = wcfh_dhl_waybill_in_tracking_page( $first_page, $tracking );
+    if ( '' !== $embedded_waybill ) {
+        $target_waybill = $embedded_waybill;
+        $target_url = 'https://www.dhl.com/de-de/home/tracking.html?submit=1&tracking-id=' . rawurlencode( $embedded_waybill );
+    }
+    foreach ( '' === $target_url ? wcfh_dhl_page_links( $first_page, $first_effective_url ) : array() as $link ) {
         $candidate_url_number = '';
         if ( preg_match( '/(?:tracking-id|trackingNumber|trackingnumber|waybill)=(\d{8,12})(?!\d)/i', $link['url'], $url_match ) ) {
             $candidate_url_number = $url_match[1];
@@ -657,11 +696,15 @@ function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable
             )
         ) {
             $target_url = $link['url'];
+            $target_waybill = $candidate_url_number;
             break;
         }
     }
     if ( '' === $target_url ) {
         return '';
+    }
+    if ( '' !== $target_waybill && wcfh_dhl_identifier_key( $target_waybill ) !== $tracking_key ) {
+        return $target_waybill;
     }
     $target_effective_url = $target_url;
     $final_page = wcfh_dhl_fetch_tracking_page( $target_url, $target_effective_url, $retryable );
@@ -678,6 +721,10 @@ function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable
     $page_text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $final_page ) ) ) );
     if ( preg_match( '/waybill\s*(?:number|no\.?)?\s*[:\-]?\s*(\d{8,12})(?!\d)/i', $page_text, $match ) ) {
         return wcfh_dhl_identifier_key( $match[1] ) !== $tracking_key ? $match[1] : '';
+    }
+    $page_waybill = wcfh_dhl_waybill_in_tracking_page( $final_page, $tracking );
+    if ( '' !== $page_waybill ) {
+        return $page_waybill;
     }
     return '';
 }
@@ -1616,7 +1663,7 @@ function wcfh_dhl_poll_mailbox() {
         return $list;
     }
     $seen                  = (array) get_option( 'wcfh_dhl_seen_msgs2', array() );
-    $waybill_migration_version = '2';
+    $waybill_migration_version = '3';
     $stored_migration_version  = (string) get_option( 'wcfh_dhl_waybill_link_migration_done', '' );
     $rescan_seen_waybills      = $stored_migration_version !== $waybill_migration_version;
     if (
@@ -1629,6 +1676,7 @@ function wcfh_dhl_poll_mailbox() {
         update_option( 'wcfh_dhl_waybill_migration_active_version', $waybill_migration_version, false );
     }
     $retry_msg_ids          = array_values( array_filter( array_map( 'strval', (array) get_option( 'wcfh_dhl_waybill_retry_msgs', array() ) ) ) );
+    $retry_attempts         = (array) get_option( 'wcfh_dhl_waybill_retry_attempts', array() );
     $migration_pending      = array_values( array_filter( array_map( 'strval', (array) get_option( 'wcfh_dhl_waybill_migration_pending', array() ) ) ) );
     $migration_listed       = (bool) get_option( 'wcfh_dhl_waybill_migration_listed', false );
     $migration_batch_ids    = array();
@@ -1680,7 +1728,9 @@ function wcfh_dhl_poll_mailbox() {
             if ( preg_match( '/HTTP (404|410)\b/', $msg->get_error_message() ) ) {
                 $retry_msg_ids       = array_values( array_diff( $retry_msg_ids, array( (string) $item['id'] ) ) );
                 $migration_pending  = array_values( array_diff( $migration_pending, array( (string) $item['id'] ) ) );
+                unset( $retry_attempts[ (string) $item['id'] ] );
                 update_option( 'wcfh_dhl_waybill_retry_msgs', $retry_msg_ids, false );
+                update_option( 'wcfh_dhl_waybill_retry_attempts', $retry_attempts, false );
                 update_option( 'wcfh_dhl_waybill_migration_pending', $migration_pending, false );
                 continue;
             }
@@ -1699,15 +1749,25 @@ function wcfh_dhl_poll_mailbox() {
                 if ( '' !== $old_waybill ) {
                     wcfh_dhl_recover_existing_waybill( $old_number, $old_waybill );
                     $retry_msg_ids = array_values( array_diff( $retry_msg_ids, array( (string) $item['id'] ) ) );
+                    unset( $retry_attempts[ (string) $item['id'] ] );
                 } elseif ( $retryable ) {
-                    $retry_msg_ids[] = (string) $item['id'];
-                    $retry_msg_ids   = array_values( array_unique( $retry_msg_ids ) );
+                    $attempt_key = (string) $item['id'];
+                    $retry_attempts[ $attempt_key ] = (int) ( $retry_attempts[ $attempt_key ] ?? 0 ) + 1;
+                    if ( $retry_attempts[ $attempt_key ] <= 2 ) {
+                        $retry_msg_ids[] = $attempt_key;
+                        $retry_msg_ids   = array_values( array_unique( $retry_msg_ids ) );
+                    } else {
+                        $retry_msg_ids = array_values( array_diff( $retry_msg_ids, array( $attempt_key ) ) );
+                        unset( $retry_attempts[ $attempt_key ] );
+                    }
                 } else {
                     $retry_msg_ids = array_values( array_diff( $retry_msg_ids, array( (string) $item['id'] ) ) );
+                    unset( $retry_attempts[ (string) $item['id'] ] );
                 }
             }
             $migration_pending = array_values( array_diff( $migration_pending, array( (string) $item['id'] ) ) );
             update_option( 'wcfh_dhl_waybill_retry_msgs', array_values( array_unique( $retry_msg_ids ) ), false );
+            update_option( 'wcfh_dhl_waybill_retry_attempts', $retry_attempts, false );
             update_option( 'wcfh_dhl_waybill_migration_pending', $migration_pending, false );
             continue;
         }
@@ -1759,11 +1819,19 @@ function wcfh_dhl_poll_mailbox() {
             $retryable     = false;
             $known_waybill = wcfh_dhl_waybill_from_tracking_url( $number, wcfh_dhl_part_html( $msg['payload'] ?? array() ), $retryable );
             if ( $retryable ) {
-                $retry_msg_ids[] = (string) $item['id'];
-                $retry_msg_ids   = array_values( array_unique( $retry_msg_ids ) );
+                $attempt_key = (string) $item['id'];
+                $retry_attempts[ $attempt_key ] = (int) ( $retry_attempts[ $attempt_key ] ?? 0 ) + 1;
+                if ( $retry_attempts[ $attempt_key ] <= 2 ) {
+                    $retry_msg_ids[] = $attempt_key;
+                    $retry_msg_ids   = array_values( array_unique( $retry_msg_ids ) );
+                } else {
+                    $retry_msg_ids = array_values( array_diff( $retry_msg_ids, array( $attempt_key ) ) );
+                    unset( $retry_attempts[ $attempt_key ] );
+                }
                 update_option( 'wcfh_dhl_waybill_retry_msgs', $retry_msg_ids, false );
             } elseif ( '' !== $known_waybill ) {
                 $retry_msg_ids = array_values( array_diff( $retry_msg_ids, array( (string) $item['id'] ) ) );
+                unset( $retry_attempts[ (string) $item['id'] ] );
             }
             $track_result  = wcfh_dhl_track( $number, 'gmail', false, $known_waybill );
             if ( ! empty( $track_result['tracking_number'] ) ) {
@@ -1809,6 +1877,7 @@ function wcfh_dhl_poll_mailbox() {
     }
     update_option( 'wcfh_dhl_seen_msgs2', array_slice( $seen, -200 ), false );
     update_option( 'wcfh_dhl_waybill_retry_msgs', array_values( array_unique( $retry_msg_ids ) ), false );
+    update_option( 'wcfh_dhl_waybill_retry_attempts', $retry_attempts, false );
     update_option( 'wcfh_dhl_waybill_migration_pending', $migration_pending, false );
     if ( $rescan_seen_waybills && $migration_listed && empty( $migration_pending ) && empty( $retry_msg_ids ) ) {
         update_option( 'wcfh_dhl_waybill_link_migration_done', $waybill_migration_version, false );
@@ -1822,7 +1891,7 @@ function wcfh_dhl_run() {
     if ( ! wcfh_dhl_acquire_lock() ) {
         return new WP_Error( 'wcfh_dhl_busy', 'A Casa email check is already running. Please try again shortly.' );
     }
-    $result = get_option( 'wcfh_dhl_refresh_token' ) ? wcfh_dhl_poll_mailbox() : 0;
+    $result = wcfh_dhl_has_gmail_credentials() ? wcfh_dhl_poll_mailbox() : 0;
     if ( is_wp_error( $result ) ) {
         wcfh_dhl_release_lock();
         return $result;
@@ -1925,8 +1994,22 @@ function wcfh_dhl_run() {
         }
     }
     wcfh_dhl_release_lock();
+    if (
+        wcfh_dhl_has_gmail_credentials()
+        && (string) get_option( 'wcfh_dhl_waybill_link_migration_done', '' ) !== '3'
+        && ! wp_next_scheduled( 'wcfh_dhl_waybill_migration_background' )
+    ) {
+        wp_schedule_single_event( time() + MINUTE_IN_SECONDS, 'wcfh_dhl_waybill_migration_background' );
+    }
     return $result;
 }
+
+add_action( 'wcfh_dhl_waybill_migration_background', function () {
+    if ( ! wcfh_dhl_has_gmail_credentials() || (string) get_option( 'wcfh_dhl_waybill_link_migration_done', '' ) === '3' ) {
+        return;
+    }
+    wcfh_dhl_run();
+} );
 
 // Hourly, but only runs Mon-Fri 08:00-18:00 (site time); the Check button works any time.
 add_action( 'admin_init', function () {
@@ -2202,6 +2285,9 @@ function wcfh_dhl_order_is_delivered( $order ) {
 
 // Reads DHL's own notification emails and records the delivery day on the matching order. Returns a summary or WP_Error.
 function wcfh_dhl_poll_notifications() {
+    if ( ! wcfh_dhl_has_gmail_credentials() ) {
+        return new WP_Error( 'wcfh_dhl', 'Gmail is not connected.' );
+    }
     if ( ! wcfh_dhl_acquire_lock() ) {
         return new WP_Error( 'wcfh_dhl_busy', 'A Casa or DHL email check is already running. Please try again shortly.' );
     }
@@ -2749,7 +2835,7 @@ add_action( 'admin_init', function () {
     }
 } );
 add_action( 'wcfh_dhl_notif_cron', function () {
-    if ( get_option( 'wcfh_dhl_refresh_token' ) ) {
+    if ( wcfh_dhl_has_gmail_credentials() ) {
         $result = wcfh_dhl_poll_notifications();
         wcfh_dhl_log_history( 'DHL notifications, scheduled', is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result );
     }
