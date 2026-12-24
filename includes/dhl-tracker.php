@@ -289,8 +289,28 @@ function wcfh_dhl_release_lock() {
 
 // Looks a number up, stores the result and emails it when it is new or has changed.
 function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true, $known_waybill = '' ) {
-    $info    = wcfh_dhl_lookup( $number );
+    if ( $manage_lock && ! wcfh_dhl_acquire_lock( 5 ) ) {
+        return wcfh_dhl_error( 'A Casa email check is updating DHL tracking. Please try again shortly.' );
+    }
+    $lookup_tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $existing = wcfh_dhl_tracked_row_for_identifier( $number, $lookup_tracked );
+    $stored_waybill = trim( (string) ( $existing['row']['waybill'] ?? '' ) );
     $known_waybill = preg_replace( '/[^A-Za-z0-9]/', '', (string) $known_waybill );
+    $lookup_number = $known_waybill ?: $stored_waybill;
+    $used_waybill_lookup = '' !== $lookup_number
+        && preg_match( '/^\d{8,12}$/', $lookup_number )
+        && wcfh_dhl_identifier_key( $lookup_number ) !== wcfh_dhl_identifier_key( $number );
+    if ( $used_waybill_lookup ) {
+        $info = wcfh_dhl_lookup( $lookup_number );
+        if ( empty( $info['found'] ) ) {
+            $fallback = wcfh_dhl_lookup( $number );
+            if ( ! empty( $fallback['found'] ) ) {
+                $info = $fallback;
+            }
+        }
+    } else {
+        $info = wcfh_dhl_lookup( $number );
+    }
     if ( '' !== $known_waybill && ctype_digit( $known_waybill ) && strlen( $known_waybill ) >= 8 && strlen( $known_waybill ) <= 12 ) {
         $info['waybills'] = array_values( array_unique( array_merge(
             (array) ( $info['waybills'] ?? array() ),
@@ -300,9 +320,6 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true, $know
             (array) ( $info['identifiers'] ?? array() ),
             array( $known_waybill )
         ) ) );
-    }
-    if ( $manage_lock && ! wcfh_dhl_acquire_lock( 5 ) ) {
-        return wcfh_dhl_error( 'A Casa email check is updating DHL tracking. Please try again shortly.' );
     }
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
     $requested_number = (string) $number;
@@ -320,6 +337,9 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true, $know
         ) {
             $info['tracking_number'] = (string) $tracked_number;
             $info['unlinked']       = true;
+            if ( $manage_lock ) {
+                wcfh_dhl_release_lock();
+            }
             return $info;
         }
     }
@@ -327,7 +347,9 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true, $know
     $piece_keys = array_values( array_unique( array_filter( array_map( 'wcfh_dhl_identifier_key', $piece_ids ), function ( $identifier ) {
         return strlen( (string) $identifier ) >= 12;
     } ) ) );
-    if ( 1 === count( $piece_keys ) ) {
+    if ( $used_waybill_lookup ) {
+        $number = (string) ( $existing['number'] ?? $requested_number );
+    } elseif ( 1 === count( $piece_keys ) ) {
         $piece_variants = array_values( array_filter( $piece_ids, function ( $identifier ) use ( $piece_keys ) {
             return wcfh_dhl_identifier_key( $identifier ) === $piece_keys[0];
         } ) );
@@ -390,6 +412,9 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true, $know
     } elseif ( count( $waybills ) > 1 ) {
         unset( $row['waybill'] );
         $row['waybill_ambiguous'] = true;
+    }
+    if ( ! empty( $info['found'] ) ) {
+        unset( $row['waybill_recheck'] );
     }
 
     if ( ( $row['reported'] ?? '' ) !== $hash && empty( $info['error'] ) ) {
@@ -736,6 +761,7 @@ function wcfh_dhl_recover_existing_waybill( $tracking, $waybill ) {
     ) ) );
     if ( '' !== $number && isset( $tracked[ $number ] ) ) {
         $tracked[ $number ]['waybill'] = $waybill;
+        $tracked[ $number ]['waybill_recheck'] = true;
         unset( $tracked[ $number ]['waybill_ambiguous'] );
         $tracked[ $number ]['aliases'] = array_values( array_filter( $aliases, function ( $alias ) use ( $number ) {
             return '' !== $alias && wcfh_dhl_identifier_key( $alias ) !== wcfh_dhl_identifier_key( $number );
@@ -1848,8 +1874,16 @@ function wcfh_dhl_run() {
             continue;
         }
         $age = time() - (int) ( $row['added'] ?? 0 );
-        if ( empty( $row['delivered'] ) && $age < 60 * DAY_IN_SECONDS && time() - (int) ( $row['checked'] ?? 0 ) > 20 * MINUTE_IN_SECONDS ) {
-            wcfh_dhl_track( (string) $number, $row['source'] ?? 'manual', false );
+        $needs_waybill_recheck = ! empty( $row['waybill_recheck'] );
+        if (
+            $needs_waybill_recheck
+            || (
+                empty( $row['delivered'] )
+                && $age < 60 * DAY_IN_SECONDS
+                && time() - (int) ( $row['checked'] ?? 0 ) > 20 * MINUTE_IN_SECONDS
+            )
+        ) {
+            wcfh_dhl_track( (string) $number, $row['source'] ?? 'manual', false, (string) ( $row['waybill'] ?? '' ) );
         }
     }
     wcfh_dhl_release_lock();
