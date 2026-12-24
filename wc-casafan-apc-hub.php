@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.46.84
+ * Version: 2.46.85
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4148,6 +4148,9 @@ function wcfh_render_dashboard_page() {
         if ( ! is_object( $order ) || is_a( $order, 'WC_Order_Refund' ) ) {
             return true;
         }
+        if ( $order->get_meta( '_wcfh_archived' ) ) {
+            return false;
+        }
         if ( in_array( strtolower( (string) $order->get_status() ), array( 'checkout-draft', 'wc-checkout-draft' ), true ) ) {
             return false;
         }
@@ -4157,6 +4160,14 @@ function wcfh_render_dashboard_page() {
         return 'processing' === $order->get_status()
             && preg_match( '/^NOORDER\d+$/', trim( (string) $order->get_meta( '_order_number' ) ?: $order->get_order_number() ) );
     } ) );
+    if ( $server_search !== '' ) {
+        $visible_order_ids = array_fill_keys( array_map( function ( $order ) {
+            return is_object( $order ) ? (int) $order->get_id() : 0;
+        }, $orders ), true );
+        $search_match_ids = array_values( array_filter( $search_match_ids, function ( $order_id ) use ( $visible_order_ids ) {
+            return isset( $visible_order_ids[ (int) $order_id ] );
+        } ) );
+    }
     $pinned_ids = array_values( array_filter( $pinned_ids, function ( $id ) use ( $orders ) {
         foreach ( $orders as $order ) {
             if ( is_object( $order ) && (int) $order->get_id() === (int) $id ) {
@@ -4497,14 +4508,14 @@ function wcfh_render_dashboard_page() {
                     <button type="button" id="wcfh-sync-apc-btn" class="button" style="margin-left: 4px;">🔄 Sync APC Statuses</button>
                 </div>
                 <div class="alignright" style="margin-left: auto; line-height: 28px; color: #555;">
-                    Showing <strong id="wcfh-visible-count"><?php echo count( $orders ); ?></strong> of <?php echo count( $orders ); ?> loaded orders
+                    Showing <strong id="wcfh-visible-count"><?php echo count( $orders ); ?></strong> of <strong id="wcfh-loaded-count"><?php echo count( $orders ); ?></strong> loaded orders
                 </div>
             </div>
 
             <?php $pin_add_url = wp_nonce_url( $view_page_url, 'wcfh_pin_add' ) . '&wcfh_pin_add='; ?>
             <p style="margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
                 <span style="display:inline-block;width:12px;height:12px;background:#c8e8d2;border-left:4px solid #1e8e3e;"></span>
-                <span><strong><?php echo esc_html( count( $pinned_ids ) ); ?></strong> pinned order(s) at the top.</span>
+                <span><strong id="wcfh-pinned-count"><?php echo esc_html( count( $pinned_ids ) ); ?></strong> pinned order(s) at the top.</span>
                 <button type="button" class="button button-small" id="wcfh-pin-select-all">Select all pinned</button>
                 <button type="button" class="button button-small" id="wcfh-pin-add-ticked" data-url="<?php echo esc_url( $pin_add_url ); ?>">Add ticked orders to list</button>
                 <input type="text" id="wcfh-pin-add-input" placeholder="Order # to add" size="14" style="height:24px;min-height:0;">
@@ -4730,6 +4741,17 @@ function wcfh_render_dashboard_page() {
                                             ↪ Reassign
                                         </button>
                                     <?php endif; ?><br>
+                                    <?php if ( $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) : ?>
+                                        <button type="button"
+                                                class="button button-small wcfh-archive-order-btn"
+                                                data-order-id="<?php echo esc_attr( $order_id ); ?>"
+                                                data-order-number="<?php echo esc_attr( $display_order_number ); ?>"
+                                                data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_archive_order_' . $order_id ) ); ?>"
+                                                style="min-height:22px;line-height:1;padding:2px 6px;margin:3px 0 0 4px;font-size:10px;"
+                                                title="Archive this order from the Hub">
+                                            📦 Archive
+                                        </button>
+                                    <?php endif; ?>
                                     <span class="wcfh-wc-status-label" style="font-size:11px; color:#666; text-transform:capitalize;"><?php echo esc_html( $order->get_status() ); ?></span>
                                     <br><button type="button" class="button button-small wcfh-unpin-row">Remove from pinned</button>
                                 </td>
@@ -5251,6 +5273,16 @@ function wcfh_render_dashboard_page() {
             if (visibleCountEl) {
                 visibleCountEl.textContent = String(visibleCount);
             }
+            const loadedCountEl = document.getElementById('wcfh-loaded-count');
+            if (loadedCountEl) {
+                loadedCountEl.textContent = String(orderRows.length);
+            }
+            const pinnedCountEl = document.getElementById('wcfh-pinned-count');
+            if (pinnedCountEl) {
+                pinnedCountEl.textContent = String(orderRows.filter(function(row) {
+                    return row.classList.contains('wcfh-today-labelled');
+                }).length);
+            }
             if (emptyFilterRow) {
                 emptyFilterRow.style.display = (orderRows.length > 0 && visibleCount === 0) ? '' : 'none';
             }
@@ -5440,6 +5472,36 @@ function wcfh_render_dashboard_page() {
                 })
                 .catch(function(err) {
                     alert(err.message || 'The DHL shipment could not be reassigned.');
+                    btn.disabled = false;
+                });
+        });
+
+        document.addEventListener('click', function(e) {
+            const btn = e.target.closest('.wcfh-archive-order-btn');
+            if (!btn) return;
+            if (!window.confirm('Archive ' + btn.getAttribute('data-order-number') + ' from the Hub? The WooCommerce order will not be deleted.')) return;
+            btn.disabled = true;
+            const body = new URLSearchParams();
+            body.append('action', 'wcfh_archive_order');
+            body.append('nonce', btn.getAttribute('data-nonce'));
+            body.append('order_id', btn.getAttribute('data-order-id'));
+            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body })
+                .then(function(response) { return response.json(); })
+                .then(function(result) {
+                    if (!result || !result.success) {
+                        throw new Error(result && result.data && result.data.message ? result.data.message : 'The order could not be archived.');
+                    }
+                    const row = btn.closest('tr.wcfh-order-row');
+                    if (row) {
+                        const rowIndex = orderRows.indexOf(row);
+                        if (rowIndex !== -1) orderRows.splice(rowIndex, 1);
+                        row.remove();
+                    }
+                    showAjaxNotice('success', result.data.message, 'Hub Archive: ');
+                    applyFilters();
+                })
+                .catch(function(error) {
+                    alert(error.message || 'The order could not be archived.');
                     btn.disabled = false;
                 });
         });
@@ -6811,6 +6873,30 @@ function wcfh_find_exact_order_by_number( $order_number ) {
         }
     }
     return null;
+}
+
+add_action( 'wp_ajax_wcfh_archive_order', 'wcfh_ajax_archive_order' );
+function wcfh_ajax_archive_order() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
+    }
+    $order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+    if ( ! $order_id || ! check_ajax_referer( 'wcfh_archive_order_' . $order_id, 'nonce', false ) ) {
+        wp_send_json_error( array( 'message' => 'Security verification failed. Reload the Hub and try again.' ), 403 );
+    }
+    $order = wc_get_order( $order_id );
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
+    }
+    if ( ! $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+        wp_send_json_error( array( 'message' => 'Only no-match DHL placeholder orders can be archived here.' ), 400 );
+    }
+    $order->update_meta_data( '_wcfh_archived', '1' );
+    $order->add_order_note( sprintf( 'Archived from Henley Fan Fulfillment Hub by %s. WooCommerce order retained.', wp_get_current_user()->display_name ) );
+    $order->save();
+    wp_send_json_success( array(
+        'message' => sprintf( '%s archived from the Hub. The WooCommerce order was retained.', wcfh_dhl_display_order_number( $order ) ),
+    ) );
 }
 
 add_action( 'wp_ajax_wcfh_reassign_dhl_order', 'wcfh_ajax_reassign_dhl_order' );
