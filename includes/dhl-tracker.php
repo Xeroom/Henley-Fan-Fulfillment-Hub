@@ -688,11 +688,18 @@ function wcfh_dhl_absolute_tracking_url( $url, $base_url ) {
     return WP_Http::make_absolute_url( $url, $base_url );
 }
 
-function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable = false, &$http_code = 0, &$http_error = '', $max_redirects = 5, $timeout = 20 ) {
+function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable = false, &$http_code = 0, &$http_error = '', $max_redirects = 5, $timeout = 20, &$response_detail = null ) {
     $effective_url = $url;
     $retryable = false;
     $http_code = 0;
     $http_error = '';
+    $response_detail = array(
+        'content_type' => '',
+        'body_length'  => 0,
+        'body_preview' => '',
+        'script_sources' => array(),
+        'hops' => array(),
+    );
     for ( $redirects = 0; $redirects <= $max_redirects; $redirects++ ) {
         $host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
         if ( ! preg_match( '/(?:^|\.)dhl\.(?:com|de|co\.uk)$/i', $host ) ) {
@@ -703,6 +710,7 @@ function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable
             'redirection' => 0,
             'user-agent'  => 'Mozilla/5.0 (compatible; HenleyFanFulfillmentHub/1.0)',
             'headers'     => array( 'Accept' => 'text/html,application/xhtml+xml' ),
+            'limit_response_size' => 1048576,
         ) );
         if ( is_wp_error( $res ) ) {
             $retryable = true;
@@ -711,6 +719,21 @@ function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable
         }
         $code = (int) wp_remote_retrieve_response_code( $res );
         $http_code = $code;
+        $response_detail['content_type'] = mb_substr( (string) wp_remote_retrieve_header( $res, 'content-type' ), 0, 120 );
+        $response_body = (string) wp_remote_retrieve_body( $res );
+        $response_detail['body_length'] = strlen( $response_body );
+        $visible_response = wcfh_dhl_visible_tracking_html( $response_body );
+        $response_detail['body_preview'] = trim( preg_replace( '/\s+/', ' ', wp_strip_all_tags( $visible_response ) ) );
+        $response_detail['body_preview'] = mb_substr( $response_detail['body_preview'], 0, 500 );
+        $response_detail['script_sources'] = array();
+        if ( preg_match_all( '/<script\b[^>]*\bsrc=(["\'])(.*?)\1/i', $response_body, $scripts ) ) {
+            $response_detail['script_sources'] = array_slice( array_map( function ( $source ) {
+                return mb_substr( (string) $source, 0, 500 );
+            }, array_values( array_unique( $scripts[2] ) ) ), 0, 12 );
+        }
+        $hop = $response_detail;
+        unset( $hop['hops'] );
+        $response_detail['hops'][] = $hop;
         if ( $code >= 300 && $code < 400 ) {
             $location = trim( (string) wp_remote_retrieve_header( $res, 'location' ) );
             if ( '' === $location ) {
@@ -722,7 +745,7 @@ function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable
         }
         if ( 200 === $code ) {
             $effective_url = $url;
-            return (string) wp_remote_retrieve_body( $res );
+            return $response_body;
         }
         $retryable = 408 === $code || 429 === $code || $code >= 500;
         $http_error = 'HTTP ' . $code;
@@ -881,6 +904,7 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
         'followup_error'  => '',
         'followup_effective_url' => '',
         'submitted_piece_confirmed' => false,
+        'response' => array(),
     );
     $first_effective_url = $first_url;
     $first_page = wcfh_dhl_fetch_tracking_page(
@@ -890,7 +914,8 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
         $attempt['http_code'],
         $attempt['http_error'],
         1,
-        6
+        6,
+        $attempt['response']
     );
     $attempt['effective_url'] = $first_effective_url;
     if ( '' === $first_page ) {
@@ -954,10 +979,12 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
     $target_code = 0;
     $target_error = '';
     $attempt['followup_url'] = $target_url;
-    $final_page = wcfh_dhl_fetch_tracking_page( $target_url, $target_effective_url, $retryable, $target_code, $target_error, 1, 6 );
+    $followup_response = array();
+    $final_page = wcfh_dhl_fetch_tracking_page( $target_url, $target_effective_url, $retryable, $target_code, $target_error, 1, 6, $followup_response );
     $attempt['followup_code'] = $target_code;
     $attempt['followup_error'] = $target_error;
     $attempt['followup_effective_url'] = $target_effective_url;
+    $attempt['followup_response'] = $followup_response;
     if ( '' === $final_page ) {
         return '';
     }
@@ -2673,6 +2700,25 @@ function wcfh_dhl_linkage_test_html() {
                 . ( ! empty( $public_attempt['waybill'] ) ? 'result: ' . esc_html( $public_attempt['waybill'] ) . '; ' : 'result: no waybill; ' )
                 . 'effective URL: ' . esc_html( $public_attempt['effective_url'] ?? '' )
                 . '</span><br>';
+            $response = (array) ( $public_attempt['response'] ?? array() );
+            $hops = (array) ( $response['hops'] ?? array() );
+            foreach ( array_slice( $hops, 0, max( 0, count( $hops ) - 1 ) ) as $hop_index => $hop ) {
+                $rows_html .= '<span style="color:#646970;">Redirect hop ' . (int) ( $hop_index + 1 )
+                    . ': ' . esc_html( $hop['content_type'] ?? 'unknown type' )
+                    . '; ' . number_format_i18n( (int) ( $hop['body_length'] ?? 0 ) ) . ' bytes'
+                    . ( ! empty( $hop['body_preview'] ) ? '; text: ' . esc_html( $hop['body_preview'] ) : '; no readable body' )
+                    . '</span><br>';
+            }
+            $rows_html .= '<span style="color:#646970;">Response: '
+                . esc_html( $response['content_type'] ?? 'unknown type' )
+                . '; ' . number_format_i18n( (int) ( $response['body_length'] ?? 0 ) ) . ' bytes'
+                . ( ! empty( $response['body_preview'] ) ? '; text: ' . esc_html( $response['body_preview'] ) : '; no readable body' )
+                . '</span><br>';
+            if ( ! empty( $response['script_sources'] ) ) {
+                $rows_html .= '<span style="color:#646970;overflow-wrap:anywhere;">Scripts: '
+                    . esc_html( implode( ', ', array_map( 'strval', $response['script_sources'] ) ) )
+                    . '</span><br>';
+            }
             if ( ! empty( $public_attempt['followup_url'] ) ) {
                 $rows_html .= '<span style="color:#646970;">Follow-up: '
                     . ( ! empty( $public_attempt['followup_code'] ) ? 'HTTP ' . (int) $public_attempt['followup_code'] : 'request failed' )
@@ -2684,6 +2730,24 @@ function wcfh_dhl_linkage_test_html() {
                     $rows_html .= ' — effective: ' . esc_html( $public_attempt['followup_effective_url'] );
                 }
                 $rows_html .= '</span><br>';
+                $followup_response = (array) ( $public_attempt['followup_response'] ?? array() );
+                foreach ( array_slice( (array) ( $followup_response['hops'] ?? array() ), 0, -1 ) as $hop_index => $hop ) {
+                    $rows_html .= '<span style="color:#646970;">Follow-up redirect hop ' . (int) ( $hop_index + 1 )
+                        . ': ' . esc_html( $hop['content_type'] ?? 'unknown type' )
+                        . '; ' . number_format_i18n( (int) ( $hop['body_length'] ?? 0 ) ) . ' bytes'
+                        . ( ! empty( $hop['body_preview'] ) ? '; text: ' . esc_html( $hop['body_preview'] ) : '; no readable body' )
+                        . '</span><br>';
+                }
+                $rows_html .= '<span style="color:#646970;">Follow-up response: '
+                    . esc_html( $followup_response['content_type'] ?? 'unknown type' )
+                    . '; ' . number_format_i18n( (int) ( $followup_response['body_length'] ?? 0 ) ) . ' bytes'
+                    . ( ! empty( $followup_response['body_preview'] ) ? '; text: ' . esc_html( $followup_response['body_preview'] ) : '; no readable body' )
+                    . '</span><br>';
+                if ( ! empty( $followup_response['script_sources'] ) ) {
+                    $rows_html .= '<span style="color:#646970;overflow-wrap:anywhere;">Follow-up scripts: '
+                        . esc_html( implode( ', ', array_map( 'strval', $followup_response['script_sources'] ) ) )
+                        . '</span><br>';
+                }
             }
         }
         $rows_html .= '</td>'
