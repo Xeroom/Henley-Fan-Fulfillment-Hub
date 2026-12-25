@@ -2484,13 +2484,38 @@ function wcfh_dhl_linkage_test_html() {
             . '<td>' . ( $candidate_parts ? implode( '<br>', $candidate_parts ) : '<strong style="color:#b32d2e;">No short identifiers returned by DHL</strong>' ) . '<br><span style="color:#646970;">API identifiers: ' . esc_html( implode( ', ', (array) $row['identifiers'] ) ?: 'none' ) . '</span></td>'
             . '</tr>';
     }
-    return '<div style="flex:1 1 100%;padding:10px 0 0;">'
+    $settings   = wcfh_dhl_settings();
+    $auth_error = false;
+    foreach ( (array) $test['rows'] as $row ) {
+        if ( false !== strpos( (string) ( $row['lookup_error'] ?? '' ), 'HTTP 401' ) ) {
+            $auth_error = true;
+            break;
+        }
+    }
+    $config_note = '<div style="margin:8px 0 10px;padding:10px 12px;border-left:4px solid #2271b1;background:#f0f6fc;">'
+        . '<strong>DHL API configuration:</strong> mode ' . esc_html( $settings['api'] )
+        . '; API key ' . ( '' !== trim( (string) $settings['api_key'] ) ? 'saved' : 'missing' );
+    if ( 'parcel_de' === $settings['api'] ) {
+        $config_note .= '; business login ' . ( '' !== trim( (string) $settings['appname'] ) ? 'saved' : 'missing' )
+            . '; business password ' . ( '' !== trim( (string) $settings['app_password'] ) ? 'saved' : 'missing' )
+            . '; recipient postcode ' . ( '' !== trim( (string) $settings['zip'] ) ? 'saved' : 'not set' );
+    }
+    $config_note .= '.</div>';
+    if ( $auth_error ) {
+        $config_note .= '<div style="margin:0 0 10px;padding:10px 12px;border-left:4px solid #d63638;background:#fcf0f1;">'
+            . '<strong>The lookup did not run.</strong> DHL returned HTTP 401 Unauthorized for the Casa tracking numbers. '
+            . 'Correct the saved DHL API key and the credentials required by the selected API mode in WooCommerce → DHL Tracker, then rerun this read-only test. '
+            . 'Until a 401 is resolved, parsing or migration changes cannot retrieve a waybill.'
+            . '</div>';
+    }
+    return '<div style="width:100%;max-width:100%;padding:10px 0 0;box-sizing:border-box;clear:both;">'
         . '<details open style="border:1px solid #c3c4c7;background:#fff;padding:8px 10px;">'
         . '<summary style="font-weight:600;cursor:pointer;">DHL tracking-to-waybill lookup test — '
         . esc_html( count( $test['rows'] ) ) . ' row(s), run ' . esc_html( wp_date( 'd M Y H:i:s', (int) $test['ran_at'] ) )
         . ' (read-only)</summary>'
         . '<p class="description">This test does not change orders or tracker data. “Confirmed” requires DHL to return the original 20-digit Casa piece when the short candidate is looked up.</p>'
-        .         '<div style="overflow-x:auto;"><table class="widefat striped"><thead><tr><th>Order</th><th>Casa tracking</th><th>Stored waybill</th><th>Casa tracking lookup</th><th>Short DHL candidates and reverse lookup</th></tr></thead><tbody>'
+        . $config_note
+        . '<div style="width:100%;max-width:100%;overflow-x:auto;overflow-y:visible;-webkit-overflow-scrolling:touch;"><table class="widefat striped" style="width:100%;min-width:1100px;table-layout:fixed;"><thead><tr><th style="width:100px;">Order</th><th style="width:190px;">Casa tracking</th><th style="width:130px;">Stored waybill</th><th style="width:330px;">Casa tracking lookup</th><th style="width:350px;">Short DHL candidates and reverse lookup</th></tr></thead><tbody>'
         . ( $rows_html ? '' : '<tr><td colspan="5">No active processing temporary DHL shipment rows were found.</td></tr>' )
         . $rows_html
         . '</tbody></table></div></details></div>';
