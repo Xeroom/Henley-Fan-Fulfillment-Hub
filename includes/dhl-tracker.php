@@ -793,6 +793,78 @@ function wcfh_dhl_public_tracking_urls( $tracking ) {
     );
 }
 
+function wcfh_dhl_visible_tracking_html( $html ) {
+    $html = (string) $html;
+    if ( ! class_exists( 'DOMDocument' ) ) {
+        return '';
+    }
+    $previous = libxml_use_internal_errors( true );
+    $doc = new DOMDocument();
+    $loaded = $doc->loadHTML( '<?xml encoding="utf-8" ?><div id="wcfh-dhl-root">' . $html . '</div>', LIBXML_NONET | LIBXML_NOWARNING );
+    libxml_clear_errors();
+    libxml_use_internal_errors( $previous );
+    if ( ! $loaded ) {
+        return '';
+    }
+    $xpath = new DOMXPath( $doc );
+    foreach ( $xpath->query( '//script|//style|//template' ) as $node ) {
+        if ( $node->parentNode ) {
+            $node->parentNode->removeChild( $node );
+        }
+    }
+    foreach ( $xpath->query( '//*' ) as $node ) {
+        if (
+            ! $node->hasAttribute( 'hidden' )
+            && 'true' !== strtolower( trim( (string) $node->getAttribute( 'aria-hidden' ) ) )
+        ) {
+            $style = strtolower( preg_replace( '/\s+/', '', (string) $node->getAttribute( 'style' ) ) );
+            if ( false === strpos( $style, 'display:none' ) && false === strpos( $style, 'visibility:hidden' ) ) {
+                continue;
+            }
+        }
+        if ( $node->parentNode ) {
+            $node->parentNode->removeChild( $node );
+        }
+    }
+    $root = $doc->getElementById( 'wcfh-dhl-root' );
+    return $root ? $doc->saveHTML( $root ) : '';
+}
+
+function wcfh_dhl_visible_page_links( $html, $base_url = '' ) {
+    if ( ! class_exists( 'DOMDocument' ) || '' === $html ) {
+        return array();
+    }
+    $previous = libxml_use_internal_errors( true );
+    $doc = new DOMDocument();
+    $loaded = $doc->loadHTML( '<?xml encoding="utf-8" ?><div id="wcfh-dhl-visible">' . $html . '</div>', LIBXML_NONET | LIBXML_NOWARNING );
+    libxml_clear_errors();
+    libxml_use_internal_errors( $previous );
+    if ( ! $loaded ) {
+        return array();
+    }
+    $links = array();
+    foreach ( $doc->getElementsByTagName( 'a' ) as $anchor ) {
+        if ( ! $anchor->hasAttribute( 'href' ) ) {
+            continue;
+        }
+        $href = trim( (string) $anchor->getAttribute( 'href' ) );
+        if ( preg_match( '#^//#', $href ) ) {
+            $href = 'https:' . $href;
+        } elseif ( '' !== $base_url && ! preg_match( '#^https?://#i', $href ) ) {
+            $href = wcfh_dhl_absolute_tracking_url( $href, $base_url );
+        }
+        $host = strtolower( (string) wp_parse_url( $href, PHP_URL_HOST ) );
+        if ( ! preg_match( '/(?:^|\.)dhl\.(?:com|de|co\.uk)$/i', $host ) ) {
+            continue;
+        }
+        $links[] = array(
+            'url'  => $href,
+            'text' => trim( preg_replace( '/\s+/', ' ', $anchor->textContent ) ),
+        );
+    }
+    return $links;
+}
+
 function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = false, &$attempt = array() ) {
     $retryable = false;
     $tracking_key = wcfh_dhl_identifier_key( $tracking );
@@ -808,6 +880,7 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
         'followup_code'   => 0,
         'followup_error'  => '',
         'followup_effective_url' => '',
+        'submitted_piece_confirmed' => false,
     );
     $first_effective_url = $first_url;
     $first_page = wcfh_dhl_fetch_tracking_page(
@@ -823,7 +896,8 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
     if ( '' === $first_page ) {
         return '';
     }
-    if ( preg_match_all( '/<form\b[^>]*>(.*?)<\/form>/is', $first_page, $forms ) ) {
+    $visible_page = wcfh_dhl_visible_tracking_html( $first_page );
+    if ( preg_match_all( '/<form\b[^>]*>(.*?)<\/form>/is', $visible_page, $forms ) ) {
         foreach ( $forms[1] as $form_html ) {
             $tracking_input_seen = (bool) preg_match( '/<input\b[^>]*(?:name|id|data-[\w-]+)=["\'][^"\']*(?:tracking-id|trackingnumber|tracking[\s_-]*id)[^"\']*["\'][^>]*>/i', $form_html );
             $track_control_seen  = (bool) preg_match( '/\b(?:Track|Nachverfolgen|Sendungsverfolgung)\b/i', wp_strip_all_tags( $form_html ) );
@@ -833,18 +907,34 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
             }
         }
     }
+    $page_text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $visible_page ) ) ) );
+    $exact_tracking = preg_replace( '/[^A-Za-z0-9]/', '', (string) $tracking );
+    $attempt['submitted_piece_confirmed'] = (bool) preg_match(
+        '/(?<![A-Za-z0-9])' . preg_quote( $exact_tracking, '/' ) . '(?![A-Za-z0-9])/',
+        $page_text
+    ) && ctype_digit( $exact_tracking ) && 20 === strlen( $exact_tracking );
+    if (
+        $attempt['submitted_piece_confirmed']
+        && preg_match( '/waybill\s+number\s*:?\s*(\d{10})(?![A-Za-z0-9])/i', $page_text, $visible_waybill )
+        && wcfh_dhl_identifier_key( $visible_waybill[1] ) !== $tracking_key
+    ) {
+        $attempt['waybill'] = $visible_waybill[1];
+        return $visible_waybill[1];
+    }
+    if ( ! $attempt['submitted_piece_confirmed'] ) {
+        return '';
+    }
     $target_url = '';
     $target_waybill = '';
-    $embedded_waybill = wcfh_dhl_waybill_in_tracking_page( $first_page, $tracking, true );
-    if ( '' !== $embedded_waybill ) {
-        $target_waybill = $embedded_waybill;
-        $target_url = 'https://www.dhl.com/de-de/home/tracking.html?submit=1&tracking-id=' . rawurlencode( $embedded_waybill );
-        $attempt['abroad_seen'] = true;
-    }
-    foreach ( '' === $target_url ? wcfh_dhl_page_links( $first_page, $first_effective_url ) : array() as $link ) {
+    foreach ( wcfh_dhl_visible_page_links( $visible_page, $first_effective_url ) as $link ) {
         $candidate_url_number = '';
-        if ( preg_match( '/(?:tracking-id|trackingNumber|trackingnumber|waybill)=(\d{8,12})(?!\d)/i', $link['url'], $url_match ) ) {
-            $candidate_url_number = $url_match[1];
+        parse_str( (string) wp_parse_url( $link['url'], PHP_URL_QUERY ), $link_query );
+        foreach ( array( 'tracking-id', 'trackingNumber', 'trackingnumber', 'waybill' ) as $query_key ) {
+            $query_value = trim( (string) ( $link_query[ $query_key ] ?? '' ) );
+            if ( preg_match( '/^\d{10}$/', $query_value ) ) {
+                $candidate_url_number = $query_value;
+                break;
+            }
         }
         if ( preg_match( '/shipment\s+tracking\s+abroad|sendungsverfolgung\s+(?:im\s+)?ausland|tracking\s+international/i', $link['text'] ) ) {
             $target_url = $link['url'];
@@ -853,7 +943,7 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
             break;
         }
     }
-    if ( '' !== $target_waybill && wcfh_dhl_identifier_key( $target_waybill ) !== $tracking_key ) {
+    if ( preg_match( '/^\d{10}$/', $target_waybill ) && wcfh_dhl_identifier_key( $target_waybill ) !== $tracking_key ) {
         $attempt['waybill'] = $target_waybill;
         return $target_waybill;
     }
@@ -874,19 +964,20 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
     parse_str( (string) wp_parse_url( $target_effective_url, PHP_URL_QUERY ), $query );
     foreach ( array( 'tracking-id', 'trackingNumber', 'trackingnumber', 'waybill' ) as $key ) {
         $candidate = trim( (string) ( $query[ $key ] ?? '' ) );
-        if ( preg_match( '/^\d{8,12}$/', $candidate ) && wcfh_dhl_identifier_key( $candidate ) !== $tracking_key ) {
+        if ( preg_match( '/^\d{10}$/', $candidate ) && wcfh_dhl_identifier_key( $candidate ) !== $tracking_key ) {
             $attempt['waybill'] = $candidate;
             return $candidate;
         }
     }
-    $page_text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $final_page ) ) ) );
-    if ( preg_match( '/waybill\s*(?:number|no\.?)?\s*[:\-]?\s*(\d{8,12})(?!\d)/i', $page_text, $match ) ) {
+    $visible_final_page = wcfh_dhl_visible_tracking_html( $final_page );
+    $page_text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $visible_final_page ) ) ) );
+    if ( preg_match( '/waybill\s+number\s*[:\-]?\s*(\d{10})(?![A-Za-z0-9])/i', $page_text, $match ) ) {
         $candidate = wcfh_dhl_identifier_key( $match[1] ) !== $tracking_key ? $match[1] : '';
         $attempt['waybill'] = $candidate;
         return $candidate;
     }
-    $attempt['waybill'] = wcfh_dhl_waybill_in_tracking_page( $final_page, $tracking );
-    return $attempt['waybill'];
+    $attempt['waybill'] = '';
+    return '';
 }
 
 function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable = false, &$attempts = null, $public_url_limit = 2 ) {
@@ -894,7 +985,8 @@ function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable
     $attempts = is_array( $attempts ) ? $attempts : array();
     $tracking_key = wcfh_dhl_identifier_key( $tracking );
     $first_url    = '';
-    foreach ( wcfh_dhl_page_links( $email_html ) as $link ) {
+    $visible_email = wcfh_dhl_visible_tracking_html( $email_html );
+    foreach ( wcfh_dhl_visible_page_links( $visible_email ) as $link ) {
         $haystack = wp_strip_all_tags( $link['url'] . ' ' . $link['text'] );
         if ( false !== stripos( $haystack, (string) $tracking ) || false !== stripos( $haystack, $tracking_key ) ) {
             $first_url = $link['url'];
@@ -2576,6 +2668,7 @@ function wcfh_dhl_linkage_test_html() {
             }
             $rows_html .= '<br><span style="color:#646970;">'
                 . ( ! empty( $public_attempt['track_form_seen'] ) ? 'Track form seen; ' : 'Track form not seen; ' )
+                . ( ! empty( $public_attempt['submitted_piece_confirmed'] ) ? 'submitted piece confirmed; ' : 'submitted piece not confirmed; ' )
                 . ( ! empty( $public_attempt['abroad_seen'] ) ? 'abroad control seen; ' : 'abroad control not seen; ' )
                 . ( ! empty( $public_attempt['waybill'] ) ? 'result: ' . esc_html( $public_attempt['waybill'] ) . '; ' : 'result: no waybill; ' )
                 . 'effective URL: ' . esc_html( $public_attempt['effective_url'] ?? '' )
