@@ -904,6 +904,7 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
         'followup_error'  => '',
         'followup_effective_url' => '',
         'submitted_piece_confirmed' => false,
+        'diagnosis' => '',
         'response' => array(),
     );
     $first_effective_url = $first_url;
@@ -919,6 +920,7 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
     );
     $attempt['effective_url'] = $first_effective_url;
     if ( '' === $first_page ) {
+        $attempt['diagnosis'] = 'public page request failed or returned no HTML';
         return '';
     }
     $visible_page = wcfh_dhl_visible_tracking_html( $first_page );
@@ -947,6 +949,11 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
         return $visible_waybill[1];
     }
     if ( ! $attempt['submitted_piece_confirmed'] ) {
+        if ( ! empty( $attempt['response']['script_sources'] ) ) {
+            $attempt['diagnosis'] = 'JavaScript-rendered DHL page: the server received the shell, but shipment details are added only after browser JavaScript/Track interaction';
+        } else {
+            $attempt['diagnosis'] = 'Public page loaded, but neither the submitted piece nor the waybill is present in server HTML';
+        }
         return '';
     }
     $target_url = '';
@@ -973,6 +980,7 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
         return $target_waybill;
     }
     if ( '' === $target_url ) {
+        $attempt['diagnosis'] = 'Submitted result loaded and the Casa piece is visible, but no visible Shipment tracking abroad control/waybill is present in server HTML';
         return '';
     }
     $target_effective_url = $target_url;
@@ -986,6 +994,9 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
     $attempt['followup_effective_url'] = $target_effective_url;
     $attempt['followup_response'] = $followup_response;
     if ( '' === $final_page ) {
+        $attempt['diagnosis'] = $target_error
+            ? 'Shipment tracking abroad follow-up failed: ' . $target_error
+            : 'Shipment tracking abroad follow-up returned no HTML';
         return '';
     }
     parse_str( (string) wp_parse_url( $target_effective_url, PHP_URL_QUERY ), $query );
@@ -1004,6 +1015,11 @@ function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = fa
         return $candidate;
     }
     $attempt['waybill'] = '';
+    if ( ! empty( $followup_response['script_sources'] ) ) {
+        $attempt['diagnosis'] = 'Shipment tracking abroad follow-up is JavaScript-rendered; the server received its shell but no visible waybill';
+    } else {
+        $attempt['diagnosis'] = 'Shipment tracking abroad follow-up loaded, but no exact 10-digit Waybill Number was visible';
+    }
     return '';
 }
 
@@ -2700,6 +2716,9 @@ function wcfh_dhl_linkage_test_html() {
                 . ( ! empty( $public_attempt['waybill'] ) ? 'result: ' . esc_html( $public_attempt['waybill'] ) . '; ' : 'result: no waybill; ' )
                 . 'effective URL: ' . esc_html( $public_attempt['effective_url'] ?? '' )
                 . '</span><br>';
+            if ( ! empty( $public_attempt['diagnosis'] ) ) {
+                $rows_html .= '<strong style="color:#b32d2e;">Diagnosis: ' . esc_html( $public_attempt['diagnosis'] ) . '</strong><br>';
+            }
             $response = (array) ( $public_attempt['response'] ?? array() );
             $hops = (array) ( $response['hops'] ?? array() );
             foreach ( array_slice( $hops, 0, max( 0, count( $hops ) - 1 ) ) as $hop_index => $hop ) {
