@@ -3670,7 +3670,20 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
             ) ) ) );
             foreach ( $owner_ids as $owner_id ) {
                 if ( $owner_id !== $order->get_id() ) {
-                    return new WP_Error( 'wcfh_dhl_manual_conflict', 'Those DHL identifiers are already linked to another shipment record.' );
+                    $conflict = wc_get_order( $owner_id );
+                    if ( ! $conflict || is_a( $conflict, 'WC_Order_Refund' ) ) {
+                        continue;
+                    }
+                    $error = new WP_Error(
+                        'wcfh_dhl_manual_conflict',
+                        sprintf( 'Those DHL identifiers are already linked to order #%s.', $conflict->get_order_number() )
+                    );
+                    $error->add_data( array(
+                        'order_id'     => $conflict->get_id(),
+                        'order_number' => $conflict->get_order_number(),
+                        'order_url'    => $conflict->get_edit_order_url(),
+                    ), 'wcfh_dhl_manual_conflict' );
+                    return $error;
                 }
             }
         }
@@ -3699,10 +3712,16 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
             (array) $candidate_order->get_meta( '_wcfh_dhl_aliases' )
         ) ) ) );
         if ( array_intersect( $candidate_ids, $identifier_keys ) ) {
-            return new WP_Error(
+            $error = new WP_Error(
                 'wcfh_dhl_manual_conflict',
                 sprintf( 'Tracking %s or Waybill %s is already linked to order #%s.', $tracking, $waybill, $candidate_order->get_order_number() )
             );
+            $error->add_data( array(
+                'order_id'     => $candidate_order->get_id(),
+                'order_number' => $candidate_order->get_order_number(),
+                'order_url'    => $candidate_order->get_edit_order_url(),
+            ), 'wcfh_dhl_manual_conflict' );
+            return $error;
         }
     }
 
@@ -3764,7 +3783,16 @@ add_action( 'wp_ajax_wcfh_dhl_manual_link', function () {
     wcfh_dhl_release_lock();
     if ( is_wp_error( $result ) ) {
         $status = 'wcfh_dhl_manual_conflict' === $result->get_error_code() ? 409 : 400;
-        wp_send_json_error( array( 'message' => $result->get_error_message() ), $status );
+        $data = array( 'message' => $result->get_error_message() );
+        $conflict = $result->get_error_data( $result->get_error_code() );
+        if ( is_array( $conflict ) ) {
+            $data['conflict_order'] = array(
+                'id'     => absint( $conflict['order_id'] ?? 0 ),
+                'number' => (string) ( $conflict['order_number'] ?? '' ),
+                'url'    => esc_url_raw( (string) ( $conflict['order_url'] ?? '' ) ),
+            );
+        }
+        wp_send_json_error( $data, $status );
     }
     wp_send_json_success( array(
         'message'  => sprintf(
