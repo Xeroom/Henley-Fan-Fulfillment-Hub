@@ -2404,6 +2404,98 @@ function wcfh_dhl_find_orders_by_identifiers( $identifiers ) {
     } ) );
 }
 
+function wcfh_dhl_test_linkage_rows( $limit = 20 ) {
+    $orders = wc_get_orders( array(
+        'type'       => 'shop_order',
+        'status'     => array( 'processing' ),
+        'limit'      => max( 1, min( 50, (int) $limit ) ),
+        'orderby'    => 'date',
+        'order'      => 'DESC',
+        'meta_key'   => '_wcfh_temporary_casa_shipment',
+        'meta_value' => '1',
+    ) );
+    $rows = array();
+    foreach ( (array) $orders as $order ) {
+        if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+            continue;
+        }
+        $tracking = preg_replace( '/[^A-Za-z0-9]/', '', trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) );
+        if ( '' === $tracking ) {
+            continue;
+        }
+        $info = wcfh_dhl_lookup( $tracking, false );
+        $candidate_ids = array_values( array_unique( array_filter( array_merge(
+            (array) ( $info['identifiers'] ?? array() ),
+            (array) ( $info['pieces'] ?? array() ),
+            (array) ( $info['waybills'] ?? array() )
+        ), function ( $identifier ) use ( $tracking ) {
+            $identifier = (string) $identifier;
+            return preg_match( '/^\d{8,12}$/', $identifier )
+                && wcfh_dhl_identifier_key( $identifier ) !== wcfh_dhl_identifier_key( $tracking );
+        } ) ) );
+        $candidate_results = array();
+        foreach ( array_slice( $candidate_ids, 0, 5 ) as $candidate ) {
+            $reverse = wcfh_dhl_lookup( (string) $candidate, false );
+            $candidate_results[] = array(
+                'number'    => (string) $candidate,
+                'found'     => ! empty( $reverse['found'] ),
+                'confirmed' => ! empty( $reverse['found'] ) && wcfh_dhl_lookup_matches_tracking( $tracking, $reverse ),
+                'error'     => (string) ( $reverse['error'] ?? '' ),
+            );
+        }
+        $rows[] = array(
+            'order_id'          => $order->get_id(),
+            'order_number'      => $order->get_order_number(),
+            'tracking'          => $tracking,
+            'stored_waybill'    => trim( (string) $order->get_meta( '_wcfh_dhl_waybill' ) ),
+            'lookup_found'      => ! empty( $info['found'] ),
+            'lookup_status'     => (string) ( $info['status'] ?? '' ),
+            'lookup_error'      => (string) ( $info['error'] ?? '' ),
+            'identifiers'       => array_slice( array_values( array_unique( array_filter( (array) ( $info['identifiers'] ?? array() ) ) ) ), 0, 10 ),
+            'candidate_results' => $candidate_results,
+        );
+    }
+    return array(
+        'ran_at' => time(),
+        'rows'   => $rows,
+    );
+}
+
+function wcfh_dhl_linkage_test_html() {
+    $test = (array) get_option( 'wcfh_dhl_last_linkage_test', array() );
+    if ( empty( $test['ran_at'] ) ) {
+        return '';
+    }
+    $rows_html = '';
+    foreach ( (array) $test['rows'] as $row ) {
+        $candidate_parts = array();
+        foreach ( (array) ( $row['candidate_results'] ?? array() ) as $candidate ) {
+            $label = $candidate['confirmed'] ? 'confirmed' : ( $candidate['found'] ? 'not linked back' : 'no result' );
+            if ( '' !== (string) ( $candidate['error'] ?? '' ) ) {
+                $label .= ': ' . $candidate['error'];
+            }
+            $candidate_parts[] = esc_html( $candidate['number'] ) . ' — ' . esc_html( $label );
+        }
+        $rows_html .= '<tr>'
+            . '<td><a href="' . esc_url( admin_url( 'post.php?post=' . absint( $row['order_id'] ) . '&action=edit' ) ) . '">' . esc_html( $row['order_number'] ) . '</a></td>'
+            . '<td><code>' . esc_html( $row['tracking'] ) . '</code></td>'
+            . '<td>' . esc_html( $row['stored_waybill'] ?: 'None stored' ) . '</td>'
+            . '<td>' . ( $row['lookup_found'] ? '<strong style="color:#1e7e34;">Found</strong>' : '<strong style="color:#b32d2e;">No result</strong>' ) . '<br>' . esc_html( $row['lookup_status'] ?: $row['lookup_error'] ?: 'No detail returned' ) . '</td>'
+            . '<td>' . ( $candidate_parts ? implode( '<br>', $candidate_parts ) : '<strong style="color:#b32d2e;">No short identifiers returned by DHL</strong>' ) . '<br><span style="color:#646970;">API identifiers: ' . esc_html( implode( ', ', (array) $row['identifiers'] ) ?: 'none' ) . '</span></td>'
+            . '</tr>';
+    }
+    return '<div style="flex:1 1 100%;padding:10px 0 0;">'
+        . '<details open style="border:1px solid #c3c4c7;background:#fff;padding:8px 10px;">'
+        . '<summary style="font-weight:600;cursor:pointer;">DHL tracking-to-waybill lookup test — '
+        . esc_html( count( $test['rows'] ) ) . ' row(s), run ' . esc_html( wp_date( 'd M Y H:i:s', (int) $test['ran_at'] ) )
+        . ' (read-only)</summary>'
+        . '<p class="description">This test does not change orders or tracker data. “Confirmed” requires DHL to return the original 20-digit Casa piece when the short candidate is looked up.</p>'
+        .         '<div style="overflow-x:auto;"><table class="widefat striped"><thead><tr><th>Order</th><th>Casa tracking</th><th>Stored waybill</th><th>Casa tracking lookup</th><th>Short DHL candidates and reverse lookup</th></tr></thead><tbody>'
+        . ( $rows_html ? '' : '<tr><td colspan="5">No active processing temporary DHL shipment rows were found.</td></tr>' )
+        . $rows_html
+        . '</tbody></table></div></details></div>';
+}
+
 // ['today'|'later', label] for an order with a DHL delivery date today or in the future; null otherwise.
 function wcfh_dhl_delivery_tag( $order ) {
     $date = (string) $order->get_meta( '_wcfh_dhl_delivery_date' );
@@ -3049,6 +3141,14 @@ add_action( 'admin_post_wcfh_dhl_check_all', function () {
     wcfh_dhl_log_history( 'DHL notifications, combined button', $notif_text );
 
     wcfh_dhl_back( trim( $casa_text . ' ' . $notif_text ) );
+} );
+
+add_action( 'admin_post_wcfh_dhl_test_linkage', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_test_linkage' );
+    $test = wcfh_dhl_test_linkage_rows( 20 );
+    update_option( 'wcfh_dhl_last_linkage_test', $test, false );
+    wcfh_dhl_log_history( 'DHL linkage test', sprintf( 'Read-only linkage test completed for %d active temporary shipment row(s).', count( $test['rows'] ) ) );
+    wcfh_dhl_back( 'DHL tracking-to-waybill lookup test completed. Results are shown below the email controls.' );
 } );
 
 // ---- Admin actions ----
