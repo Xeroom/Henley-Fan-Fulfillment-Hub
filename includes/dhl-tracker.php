@@ -688,25 +688,29 @@ function wcfh_dhl_absolute_tracking_url( $url, $base_url ) {
     return WP_Http::make_absolute_url( $url, $base_url );
 }
 
-function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable = false ) {
+function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable = false, &$http_code = 0, &$http_error = '', $max_redirects = 5, $timeout = 20 ) {
     $effective_url = $url;
     $retryable = false;
-    for ( $redirects = 0; $redirects <= 5; $redirects++ ) {
+    $http_code = 0;
+    $http_error = '';
+    for ( $redirects = 0; $redirects <= $max_redirects; $redirects++ ) {
         $host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
         if ( ! preg_match( '/(?:^|\.)dhl\.(?:com|de|co\.uk)$/i', $host ) ) {
             return '';
         }
         $res = wp_safe_remote_get( $url, array(
-            'timeout'     => 20,
+            'timeout'     => max( 3, (int) $timeout ),
             'redirection' => 0,
             'user-agent'  => 'Mozilla/5.0 (compatible; HenleyFanFulfillmentHub/1.0)',
             'headers'     => array( 'Accept' => 'text/html,application/xhtml+xml' ),
         ) );
         if ( is_wp_error( $res ) ) {
             $retryable = true;
+            $http_error = $res->get_error_message();
             return '';
         }
         $code = (int) wp_remote_retrieve_response_code( $res );
+        $http_code = $code;
         if ( $code >= 300 && $code < 400 ) {
             $location = trim( (string) wp_remote_retrieve_header( $res, 'location' ) );
             if ( '' === $location ) {
@@ -721,13 +725,14 @@ function wcfh_dhl_fetch_tracking_page( $url, &$effective_url = null, &$retryable
             return (string) wp_remote_retrieve_body( $res );
         }
         $retryable = 408 === $code || 429 === $code || $code >= 500;
+        $http_error = 'HTTP ' . $code;
         return '';
     }
     $retryable = true;
     return '';
 }
 
-function wcfh_dhl_waybill_in_tracking_page( $html, $tracking ) {
+function wcfh_dhl_waybill_in_tracking_page( $html, $tracking, $abroad_only = false ) {
     $tracking_key = wcfh_dhl_identifier_key( $tracking );
     $decoded      = str_replace( array( '\\/', '\\u0026', '\\u003d', '\\u002d' ), array( '/', '&', '=', '-' ), (string) $html );
     $patterns     = array(
@@ -735,14 +740,16 @@ function wcfh_dhl_waybill_in_tracking_page( $html, $tracking ) {
         '/\b(?:waybill|shipment\s+(?:number|no\.?)|consignment\s+(?:number|no\.?))\s*(?:[:\-]|\b(?:is|is number))\s*(\d{8,12})(?!\d)/i',
         '/["\'](?:tracking-id|trackingNumber|trackingnumber)["\']\s*:\s*["\']?(\d{8,12})["\']?(?!\d)/i',
     );
-    foreach ( $patterns as $pattern ) {
-        if ( ! preg_match_all( $pattern, $decoded, $matches ) ) {
-            continue;
-        }
-        foreach ( array_reverse( $matches[1] ) as $candidate ) {
-            $candidate = trim( (string) $candidate );
-            if ( preg_match( '/^\d{8,12}$/', $candidate ) && wcfh_dhl_identifier_key( $candidate ) !== $tracking_key ) {
-                return $candidate;
+    if ( ! $abroad_only ) {
+        foreach ( $patterns as $pattern ) {
+            if ( ! preg_match_all( $pattern, $decoded, $matches ) ) {
+                continue;
+            }
+            foreach ( array_reverse( $matches[1] ) as $candidate ) {
+                $candidate = trim( (string) $candidate );
+                if ( preg_match( '/^\d{8,12}$/', $candidate ) && wcfh_dhl_identifier_key( $candidate ) !== $tracking_key ) {
+                    return $candidate;
+                }
             }
         }
     }
@@ -776,31 +783,63 @@ function wcfh_dhl_waybill_in_tracking_page( $html, $tracking ) {
     return '';
 }
 
-function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable = false ) {
+function wcfh_dhl_public_tracking_urls( $tracking ) {
+    $tracking = rawurlencode( preg_replace( '/[^A-Za-z0-9]/', '', (string) $tracking ) );
+    return array(
+        'https://www.dhl.com/gb-en/home/tracking.html?submit=1&locale=true&tracking-id=' . $tracking,
+        'https://www.dhl.com/de-de/home/tracking.html?submit=1&locale=true&tracking-id=' . $tracking,
+        'https://www.dhl.com/cis-en/home/tracking.html?submit=1&locale=true&tracking-id=' . $tracking,
+        'https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?submit=1&lang=en&idc=' . $tracking,
+    );
+}
+
+function wcfh_dhl_waybill_from_page_url( $tracking, $first_url, &$retryable = false, &$attempt = array() ) {
     $retryable = false;
     $tracking_key = wcfh_dhl_identifier_key( $tracking );
-    $first_url    = '';
-    foreach ( wcfh_dhl_page_links( $email_html ) as $link ) {
-        $haystack = wp_strip_all_tags( $link['url'] . ' ' . $link['text'] );
-        if ( false !== stripos( $haystack, (string) $tracking ) || false !== stripos( $haystack, $tracking_key ) ) {
-            $first_url = $link['url'];
-            break;
-        }
-    }
-    if ( '' === $first_url ) {
-        $first_url = 'https://www.dhl.com/de-de/home/tracking.html?tracking-id=' . rawurlencode( preg_replace( '/[^A-Za-z0-9]/', '', (string) $tracking ) );
-    }
+    $attempt = array(
+        'url'             => $first_url,
+        'http_code'       => 0,
+        'http_error'      => '',
+        'effective_url'   => $first_url,
+        'track_form_seen' => false,
+        'abroad_seen'     => false,
+        'waybill'         => '',
+        'followup_url'    => '',
+        'followup_code'   => 0,
+        'followup_error'  => '',
+        'followup_effective_url' => '',
+    );
     $first_effective_url = $first_url;
-    $first_page = wcfh_dhl_fetch_tracking_page( $first_url, $first_effective_url, $retryable );
+    $first_page = wcfh_dhl_fetch_tracking_page(
+        $first_url,
+        $first_effective_url,
+        $retryable,
+        $attempt['http_code'],
+        $attempt['http_error'],
+        1,
+        6
+    );
+    $attempt['effective_url'] = $first_effective_url;
     if ( '' === $first_page ) {
         return '';
     }
+    if ( preg_match_all( '/<form\b[^>]*>(.*?)<\/form>/is', $first_page, $forms ) ) {
+        foreach ( $forms[1] as $form_html ) {
+            $tracking_input_seen = (bool) preg_match( '/<input\b[^>]*(?:name|id|data-[\w-]+)=["\'][^"\']*(?:tracking-id|trackingnumber|tracking[\s_-]*id)[^"\']*["\'][^>]*>/i', $form_html );
+            $track_control_seen  = (bool) preg_match( '/\b(?:Track|Nachverfolgen|Sendungsverfolgung)\b/i', wp_strip_all_tags( $form_html ) );
+            if ( $tracking_input_seen && $track_control_seen ) {
+                $attempt['track_form_seen'] = true;
+                break;
+            }
+        }
+    }
     $target_url = '';
     $target_waybill = '';
-    $embedded_waybill = wcfh_dhl_waybill_in_tracking_page( $first_page, $tracking );
+    $embedded_waybill = wcfh_dhl_waybill_in_tracking_page( $first_page, $tracking, true );
     if ( '' !== $embedded_waybill ) {
         $target_waybill = $embedded_waybill;
         $target_url = 'https://www.dhl.com/de-de/home/tracking.html?submit=1&tracking-id=' . rawurlencode( $embedded_waybill );
+        $attempt['abroad_seen'] = true;
     }
     foreach ( '' === $target_url ? wcfh_dhl_page_links( $first_page, $first_effective_url ) : array() as $link ) {
         $candidate_url_number = '';
@@ -810,17 +849,25 @@ function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable
         if ( preg_match( '/shipment\s+tracking\s+abroad|sendungsverfolgung\s+(?:im\s+)?ausland|tracking\s+international/i', $link['text'] ) ) {
             $target_url = $link['url'];
             $target_waybill = $candidate_url_number;
+            $attempt['abroad_seen'] = true;
             break;
         }
+    }
+    if ( '' !== $target_waybill && wcfh_dhl_identifier_key( $target_waybill ) !== $tracking_key ) {
+        $attempt['waybill'] = $target_waybill;
+        return $target_waybill;
     }
     if ( '' === $target_url ) {
         return '';
     }
-    if ( '' !== $target_waybill && wcfh_dhl_identifier_key( $target_waybill ) !== $tracking_key ) {
-        return $target_waybill;
-    }
     $target_effective_url = $target_url;
-    $final_page = wcfh_dhl_fetch_tracking_page( $target_url, $target_effective_url, $retryable );
+    $target_code = 0;
+    $target_error = '';
+    $attempt['followup_url'] = $target_url;
+    $final_page = wcfh_dhl_fetch_tracking_page( $target_url, $target_effective_url, $retryable, $target_code, $target_error, 1, 6 );
+    $attempt['followup_code'] = $target_code;
+    $attempt['followup_error'] = $target_error;
+    $attempt['followup_effective_url'] = $target_effective_url;
     if ( '' === $final_page ) {
         return '';
     }
@@ -828,16 +875,45 @@ function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable
     foreach ( array( 'tracking-id', 'trackingNumber', 'trackingnumber', 'waybill' ) as $key ) {
         $candidate = trim( (string) ( $query[ $key ] ?? '' ) );
         if ( preg_match( '/^\d{8,12}$/', $candidate ) && wcfh_dhl_identifier_key( $candidate ) !== $tracking_key ) {
+            $attempt['waybill'] = $candidate;
             return $candidate;
         }
     }
     $page_text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $final_page ) ) ) );
     if ( preg_match( '/waybill\s*(?:number|no\.?)?\s*[:\-]?\s*(\d{8,12})(?!\d)/i', $page_text, $match ) ) {
-        return wcfh_dhl_identifier_key( $match[1] ) !== $tracking_key ? $match[1] : '';
+        $candidate = wcfh_dhl_identifier_key( $match[1] ) !== $tracking_key ? $match[1] : '';
+        $attempt['waybill'] = $candidate;
+        return $candidate;
     }
-    $page_waybill = wcfh_dhl_waybill_in_tracking_page( $final_page, $tracking );
-    if ( '' !== $page_waybill ) {
-        return $page_waybill;
+    $attempt['waybill'] = wcfh_dhl_waybill_in_tracking_page( $final_page, $tracking );
+    return $attempt['waybill'];
+}
+
+function wcfh_dhl_waybill_from_tracking_url( $tracking, $email_html, &$retryable = false, &$attempts = null, $public_url_limit = 2 ) {
+    $retryable = false;
+    $attempts = is_array( $attempts ) ? $attempts : array();
+    $tracking_key = wcfh_dhl_identifier_key( $tracking );
+    $first_url    = '';
+    foreach ( wcfh_dhl_page_links( $email_html ) as $link ) {
+        $haystack = wp_strip_all_tags( $link['url'] . ' ' . $link['text'] );
+        if ( false !== stripos( $haystack, (string) $tracking ) || false !== stripos( $haystack, $tracking_key ) ) {
+            $first_url = $link['url'];
+            break;
+        }
+    }
+    $urls = array_slice( wcfh_dhl_public_tracking_urls( $tracking ), 0, max( 1, min( 4, (int) $public_url_limit ) ) );
+    if ( '' !== $first_url ) {
+        array_unshift( $urls, $first_url );
+    }
+    foreach ( array_values( array_unique( $urls ) ) as $url ) {
+        $attempt = array();
+        $attempt_retryable = false;
+        $waybill = wcfh_dhl_waybill_from_page_url( $tracking, $url, $attempt_retryable, $attempt );
+        $attempts[] = $attempt;
+        $retryable = $retryable || $attempt_retryable;
+        if ( '' !== $waybill ) {
+            return $waybill;
+        }
     }
     return '';
 }
@@ -2404,7 +2480,7 @@ function wcfh_dhl_find_orders_by_identifiers( $identifiers ) {
     } ) );
 }
 
-function wcfh_dhl_test_linkage_rows( $limit = 20 ) {
+function wcfh_dhl_test_linkage_rows( $limit = 8 ) {
     $orders = wc_get_orders( array(
         'type'       => 'shop_order',
         'status'     => array( 'processing' ),
@@ -2424,6 +2500,9 @@ function wcfh_dhl_test_linkage_rows( $limit = 20 ) {
             continue;
         }
         $info = wcfh_dhl_lookup( $tracking, false );
+        $public_retryable = false;
+        $public_attempts  = array();
+        $public_waybill   = wcfh_dhl_waybill_from_tracking_url( $tracking, '', $public_retryable, $public_attempts, 4 );
         $candidate_ids = array_values( array_unique( array_filter( array_merge(
             (array) ( $info['identifiers'] ?? array() ),
             (array) ( $info['pieces'] ?? array() ),
@@ -2453,6 +2532,9 @@ function wcfh_dhl_test_linkage_rows( $limit = 20 ) {
             'lookup_error'      => (string) ( $info['error'] ?? '' ),
             'identifiers'       => array_slice( array_values( array_unique( array_filter( (array) ( $info['identifiers'] ?? array() ) ) ) ), 0, 10 ),
             'candidate_results' => $candidate_results,
+            'public_waybill'    => $public_waybill,
+            'public_attempts'   => $public_attempts,
+            'public_retryable'  => $public_retryable,
         );
     }
     return array(
@@ -2482,6 +2564,36 @@ function wcfh_dhl_linkage_test_html() {
             . '<td>' . esc_html( $row['stored_waybill'] ?: 'None stored' ) . '</td>'
             . '<td>' . ( $row['lookup_found'] ? '<strong style="color:#1e7e34;">Found</strong>' : '<strong style="color:#b32d2e;">No result</strong>' ) . '<br>' . esc_html( $row['lookup_status'] ?: $row['lookup_error'] ?: 'No detail returned' ) . '</td>'
             . '<td>' . ( $candidate_parts ? implode( '<br>', $candidate_parts ) : '<strong style="color:#b32d2e;">No short identifiers returned by DHL</strong>' ) . '<br><span style="color:#646970;">API identifiers: ' . esc_html( implode( ', ', (array) $row['identifiers'] ) ?: 'none' ) . '</span></td>'
+            . '<td>'
+            . ( ! empty( $row['public_waybill'] )
+                ? '<strong style="color:#1e7e34;">Found ' . esc_html( $row['public_waybill'] ) . '</strong>'
+                : '<strong style="color:#b32d2e;">No public waybill</strong>' )
+            . '<br>';
+        foreach ( (array) ( $row['public_attempts'] ?? array() ) as $public_attempt ) {
+            $rows_html .= esc_html( ( $public_attempt['http_code'] ? 'HTTP ' . $public_attempt['http_code'] : 'Request failed' ) . ' — ' . ( $public_attempt['url'] ?? '' ) );
+            if ( ! empty( $public_attempt['http_error'] ) ) {
+                $rows_html .= '<br><span style="color:#b32d2e;">' . esc_html( $public_attempt['http_error'] ) . '</span>';
+            }
+            $rows_html .= '<br><span style="color:#646970;">'
+                . ( ! empty( $public_attempt['track_form_seen'] ) ? 'Track form seen; ' : 'Track form not seen; ' )
+                . ( ! empty( $public_attempt['abroad_seen'] ) ? 'abroad control seen; ' : 'abroad control not seen; ' )
+                . ( ! empty( $public_attempt['waybill'] ) ? 'result: ' . esc_html( $public_attempt['waybill'] ) . '; ' : 'result: no waybill; ' )
+                . 'effective URL: ' . esc_html( $public_attempt['effective_url'] ?? '' )
+                . '</span><br>';
+            if ( ! empty( $public_attempt['followup_url'] ) ) {
+                $rows_html .= '<span style="color:#646970;">Follow-up: '
+                    . ( ! empty( $public_attempt['followup_code'] ) ? 'HTTP ' . (int) $public_attempt['followup_code'] : 'request failed' )
+                    . ' — ' . esc_html( $public_attempt['followup_url'] );
+                if ( ! empty( $public_attempt['followup_error'] ) ) {
+                    $rows_html .= ' — ' . esc_html( $public_attempt['followup_error'] );
+                }
+                if ( ! empty( $public_attempt['followup_effective_url'] ) ) {
+                    $rows_html .= ' — effective: ' . esc_html( $public_attempt['followup_effective_url'] );
+                }
+                $rows_html .= '</span><br>';
+            }
+        }
+        $rows_html .= '</td>'
             . '</tr>';
     }
     $settings   = wcfh_dhl_settings();
@@ -2515,8 +2627,8 @@ function wcfh_dhl_linkage_test_html() {
         . ' (read-only)</summary>'
         . '<p class="description">This test does not change orders or tracker data. “Confirmed” requires DHL to return the original 20-digit Casa piece when the short candidate is looked up.</p>'
         . $config_note
-        . '<div style="width:100%;max-width:100%;overflow-x:auto;overflow-y:visible;-webkit-overflow-scrolling:touch;"><table class="widefat striped" style="width:100%;min-width:1100px;table-layout:fixed;"><thead><tr><th style="width:100px;">Order</th><th style="width:190px;">Casa tracking</th><th style="width:130px;">Stored waybill</th><th style="width:330px;">Casa tracking lookup</th><th style="width:350px;">Short DHL candidates and reverse lookup</th></tr></thead><tbody>'
-        . ( $rows_html ? '' : '<tr><td colspan="5">No active processing temporary DHL shipment rows were found.</td></tr>' )
+        . '<div style="width:100%;max-width:100%;overflow-x:auto;overflow-y:visible;-webkit-overflow-scrolling:touch;"><table class="widefat striped" style="width:100%;min-width:1500px;table-layout:fixed;"><thead><tr><th style="width:100px;">Order</th><th style="width:190px;">Casa tracking</th><th style="width:130px;">Stored waybill</th><th style="width:330px;">Private API lookup</th><th style="width:350px;">API candidates and reverse lookup</th><th style="width:450px;">Public DHL page submit test</th></tr></thead><tbody>'
+        . ( $rows_html ? '' : '<tr><td colspan="6">No active processing temporary DHL shipment rows were found.</td></tr>' )
         . $rows_html
         . '</tbody></table></div></details></div>';
 }
@@ -3170,7 +3282,7 @@ add_action( 'admin_post_wcfh_dhl_check_all', function () {
 
 add_action( 'admin_post_wcfh_dhl_test_linkage', function () {
     wcfh_dhl_guard( 'wcfh_dhl_test_linkage' );
-    $test = wcfh_dhl_test_linkage_rows( 20 );
+    $test = wcfh_dhl_test_linkage_rows( 8 );
     update_option( 'wcfh_dhl_last_linkage_test', $test, false );
     wcfh_dhl_log_history( 'DHL linkage test', sprintf( 'Read-only linkage test completed for %d active temporary shipment row(s).', count( $test['rows'] ) ) );
     wcfh_dhl_back( 'DHL tracking-to-waybill lookup test completed. Results are shown below the email controls.' );
