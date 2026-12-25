@@ -4376,7 +4376,6 @@ function wcfh_render_dashboard_page() {
                             <span class="description" style="margin-left:8px;">ℹ️ Casa emails are checked automatically every hour, Mon–Fri 8am–6pm. DHL notification emails are checked at 7:00am and 9:30am daily.</span>
                             <div id="wcfh-email-history" hidden style="flex:1 1 100%;"><?php echo wcfh_dhl_history_html(); ?></div>
                         <?php endif; ?>
-                        <a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_test_linkage&wcfh_return=hub' ), 'wcfh_dhl_test_linkage' ) ); ?>">🧪 Test DHL link lookup (read-only)</a>
                     </div>
                 </div>
 
@@ -4457,8 +4456,6 @@ function wcfh_render_dashboard_page() {
                     </div>
                 </div>
             </div>
-            <?php echo wcfh_dhl_linkage_test_html(); ?>
-
             <!-- Shared despatch email options (used by the APC Labels and Delivery Notes emails) -->
             <div class="wcfh-despatch-strip">
                 <strong>Covering email note (for PO order or despatch):</strong>
