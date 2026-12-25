@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.02
+ * Version: 2.47.03
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -5549,18 +5549,38 @@ function wcfh_render_dashboard_page() {
                 return;
             }
             btn.disabled = true;
-            if (resultEl) resultEl.textContent = 'Saving…';
+            if (resultEl) {
+                resultEl.textContent = 'Saving…';
+                resultEl.style.color = '#50575e';
+            }
             const body = new URLSearchParams();
             body.append('action', 'wcfh_dhl_manual_link');
             body.append('nonce', btn.getAttribute('data-nonce'));
             body.append('order_id', btn.getAttribute('data-order-id'));
             body.append('tracking', tracking);
             body.append('waybill', waybill);
-            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body })
-                .then(function(response) { return response.json(); })
+            const controller = new AbortController();
+            const timeoutId = setTimeout(function() { controller.abort(); }, 15000);
+            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body, signal: controller.signal })
+                .then(function(response) {
+                    return response.text().then(function(text) {
+                        try {
+                            const result = JSON.parse(text);
+                            if (!response.ok && (!result || !result.data || !result.data.message)) {
+                                throw new Error('Save failed (HTTP ' + response.status + '). Reload and try again.');
+                            }
+                            return result;
+                        } catch (error) {
+                            if (error.message && error.message.indexOf('Save failed (HTTP') === 0) throw error;
+                            throw new Error('The server returned an invalid response. Reload the Hub and try again.');
+                        }
+                    });
+                })
                 .then(function(result) {
                     if (!result || !result.success) {
-                        throw new Error(result && result.data && result.data.message ? result.data.message : 'The DHL link could not be saved.');
+                        const saveError = new Error(result && result.data && result.data.message ? result.data.message : 'The DHL link could not be saved.');
+                        saveError.conflictOrder = result && result.data && result.data.conflict_order ? result.data.conflict_order : null;
+                        throw saveError;
                     }
                     if (trackingInput) trackingInput.value = result.data.tracking;
                     if (waybillInput) waybillInput.value = result.data.waybill;
@@ -5602,11 +5622,27 @@ function wcfh_render_dashboard_page() {
                 })
                 .catch(function(error) {
                     if (resultEl) {
-                        resultEl.textContent = error.message || 'The DHL link could not be saved.';
+                        resultEl.textContent = error && error.name === 'AbortError'
+                            ? 'Save timed out. Reload the Hub and check whether the link was saved before retrying.'
+                            : (error.message || 'The DHL link could not be saved.');
                         resultEl.style.color = '#b32d2e';
+                        if (error.conflictOrder && error.conflictOrder.url && error.conflictOrder.number) {
+                            const br = document.createElement('br');
+                            const link = document.createElement('a');
+                            link.href = error.conflictOrder.url;
+                            link.target = '_blank';
+                            link.rel = 'noopener noreferrer';
+                            link.textContent = 'Open order #' + error.conflictOrder.number;
+                            link.style.fontWeight = '600';
+                            resultEl.appendChild(br);
+                            resultEl.appendChild(link);
+                        }
                     }
                 })
-                .finally(function() { btn.disabled = false; });
+                .finally(function() {
+                    clearTimeout(timeoutId);
+                    btn.disabled = false;
+                });
         });
 
         document.addEventListener('click', function(e) {
