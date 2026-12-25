@@ -2565,7 +2565,11 @@ function wcfh_dhl_resolve_tracking_number( $notification_numbers, &$tracked, &$k
     return '';
 }
 
-function wcfh_dhl_find_orders_by_identifiers( $identifiers ) {
+function wcfh_dhl_find_orders_by_identifiers( $identifiers, $include_trash = false ) {
+    $statuses = array_keys( wc_get_order_statuses() );
+    if ( $include_trash ) {
+        $statuses[] = 'trash';
+    }
     $orders = array();
     foreach ( array_values( array_unique( array_map( 'strval', (array) $identifiers ) ) ) as $identifier ) {
         foreach ( array( '_wcfh_dhl_tracking', '_wcfh_dhl_waybill' ) as $key ) {
@@ -2573,7 +2577,7 @@ function wcfh_dhl_find_orders_by_identifiers( $identifiers ) {
             do {
                 $matches = wc_get_orders( array(
                     'type'       => 'shop_order',
-                    'status'     => array_keys( wc_get_order_statuses() ),
+                    'status'     => $statuses,
                     'limit'      => 100,
                     'page'       => $page,
                     'meta_key'   => $key,
@@ -2591,7 +2595,7 @@ function wcfh_dhl_find_orders_by_identifiers( $identifiers ) {
         do {
             $alias_matches = wc_get_orders( array(
                 'type'         => 'shop_order',
-                'status'       => array_keys( wc_get_order_statuses() ),
+                'status'         => $statuses,
                 'limit'        => 100,
                 'page'         => $page,
                 'meta_key'     => '_wcfh_dhl_aliases',
@@ -3672,38 +3676,35 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
         }
     } while ( count( $identifier_keys ) > $before );
 
-    $page = 1;
-    do {
-        $orders = wc_get_orders( array(
-            'type'       => 'shop_order',
-            'status'     => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ),
-            'limit'      => 100,
-            'page'       => $page,
-            'meta_query' => array(
-                'relation' => 'OR',
-                array( 'key' => '_wcfh_dhl_tracking', 'compare' => 'EXISTS' ),
-                array( 'key' => '_wcfh_dhl_waybill', 'compare' => 'EXISTS' ),
-                array( 'key' => '_wcfh_dhl_aliases', 'compare' => 'EXISTS' ),
-            ),
-        ) );
-        foreach ( (array) $orders as $candidate_order ) {
-            if ( is_a( $candidate_order, 'WC_Order_Refund' ) || $candidate_order->get_id() === $order->get_id() ) {
-                continue;
+    $lookup_aliases = array();
+    foreach ( $aliases as $alias ) {
+        $key = wcfh_dhl_identifier_key( $alias );
+        if ( ctype_digit( (string) $key ) && strlen( $key ) <= 20 ) {
+            for ( $length = max( strlen( $key ), 12 ); $length <= 20; $length++ ) {
+                $lookup_aliases[] = str_pad( $key, $length, '0', STR_PAD_LEFT );
             }
-            $candidate_ids = array_values( array_unique( array_map( 'wcfh_dhl_identifier_key', array_merge(
-                array( (string) $candidate_order->get_meta( '_wcfh_dhl_tracking' ) ),
-                array( (string) $candidate_order->get_meta( '_wcfh_dhl_waybill' ) ),
-                (array) $candidate_order->get_meta( '_wcfh_dhl_aliases' )
-            ) ) ) );
-            if ( array_intersect( $candidate_ids, $identifier_keys ) ) {
-                return new WP_Error(
-                    'wcfh_dhl_manual_conflict',
-                    sprintf( 'Tracking %s or Waybill %s is already linked to order #%s.', $tracking, $waybill, $candidate_order->get_order_number() )
-                );
-            }
+            $lookup_aliases[] = $alias;
+        } else {
+            $lookup_aliases[] = $alias;
         }
-        $page++;
-    } while ( count( (array) $orders ) === 100 );
+    }
+    $lookup_aliases = array_values( array_unique( $lookup_aliases ) );
+    foreach ( wcfh_dhl_find_orders_by_identifiers( $lookup_aliases, true ) as $candidate_order ) {
+        if ( is_a( $candidate_order, 'WC_Order_Refund' ) || $candidate_order->get_id() === $order->get_id() ) {
+            continue;
+        }
+        $candidate_ids = array_values( array_unique( array_map( 'wcfh_dhl_identifier_key', array_merge(
+            array( (string) $candidate_order->get_meta( '_wcfh_dhl_tracking' ) ),
+            array( (string) $candidate_order->get_meta( '_wcfh_dhl_waybill' ) ),
+            (array) $candidate_order->get_meta( '_wcfh_dhl_aliases' )
+        ) ) ) );
+        if ( array_intersect( $candidate_ids, $identifier_keys ) ) {
+            return new WP_Error(
+                'wcfh_dhl_manual_conflict',
+                sprintf( 'Tracking %s or Waybill %s is already linked to order #%s.', $tracking, $waybill, $candidate_order->get_order_number() )
+            );
+        }
+    }
 
     $row = wcfh_dhl_merge_tracked_rows_for_identifiers( $tracked, $aliases, $tracking );
     $row['waybill'] = $waybill;
