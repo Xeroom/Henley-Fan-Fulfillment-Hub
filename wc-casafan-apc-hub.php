@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.14
+ * Version: 2.47.16
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -1075,6 +1075,47 @@ function wcfh_get_order_invoice_number( $order ) {
     return ( $content !== '' && strlen( $content ) <= 40 && ! preg_match( '/\s{2,}|\n/', $content ) ) ? $content : '';
 }
 
+function wcfh_format_casafan_po( $value ) {
+    $value = trim( sanitize_text_field( (string) $value ) );
+    if ( '' === $value ) {
+        return '';
+    }
+    do {
+        $before = $value;
+        $value = trim( preg_replace( '/^\s*Casafan\s*/i', '', $value ) );
+        $value = trim( preg_replace( '/^\s*PO\s*[:\-#]*\s*/i', '', $value ) );
+    } while ( $value !== $before );
+    return '' !== $value ? 'PO ' . $value : '';
+}
+
+function wcfh_format_casafan_po_references( $value ) {
+    return preg_replace_callback(
+        '/^(?:(?:Casafan|PO)[\s:#-]*)+(\d+)/i',
+        function ( $matches ) {
+            return 'PO ' . $matches[1];
+        },
+        (string) $value
+    );
+}
+
+function wcfh_format_hub_note( $value ) {
+    return trim( preg_replace( '/\s+/u', ' ', sanitize_textarea_field( (string) $value ) ) );
+}
+
+add_action( 'woocommerce_before_order_object_save', function ( $order ) {
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        return;
+    }
+    $stored = (string) $order->get_meta( '_casafan_po_number' );
+    if ( '' === trim( $stored ) ) {
+        return;
+    }
+    $formatted = wcfh_format_casafan_po( $stored );
+    if ( $formatted !== $stored ) {
+        $order->update_meta_data( '_casafan_po_number', $formatted );
+    }
+} );
+
 // WooCommerce's built-in search ignores consignment, PO, Xero and custom order-number meta, so look those up directly.
 function wcfh_find_orders_by_reference_meta( $search ) {
     $search = trim( ltrim( trim( $search ), '#' ) );
@@ -1348,7 +1389,7 @@ function wcfh_render_settings_page() {
                     <th scope="row">Next Sequential PO Number</th>
                     <td>
                         <input type="number" name="wcfh_next_po_number" value="<?php echo esc_attr( get_option( 'wcfh_next_po_number', 2952 ) ); ?>" class="small-text" />
-                        <p class="description">Formats email subject &amp; APC reference using <code>Casafan PO XXXX</code> (auto-increments after each email).</p>
+                        <p class="description">Formats email subject &amp; APC reference using <code>PO XXXX</code> (auto-increments after each email).</p>
                     </td>
                 </tr>
                 <tr>
@@ -1620,10 +1661,8 @@ function wcfh_handle_import_po_csv() {
             $missing[] = $order_ref;
             continue;
         }
-        if ( ! preg_match( '/^(?:Casafan\s*)?PO/i', $po ) ) {
-            $po = 'Casafan PO ' . $po;
-        }
-        $order->update_meta_data( '_casafan_po_number', $po );
+        $po = wcfh_format_casafan_po( $po );
+        $order->update_meta_data( '_casafan_po_number', wcfh_format_casafan_po( $po ) );
         if ( $xero_col !== null && trim( (string) ( $row[ $xero_col ] ?? '' ) ) !== '' ) {
             $order->update_meta_data( '_xero_invoice_number', sanitize_text_field( trim( $row[ $xero_col ] ) ) );
         }
@@ -1781,7 +1820,7 @@ function wcfh_handle_import_po_by_xero_csv() {
             $repeated[] = $invoice . ' (' . implode( ' / ', array_column( $entries, 1 ) ) . ')';
             continue;
         }
-        $po      = $entries[0][1];
+        $po      = wcfh_format_casafan_po( $entries[0][1] );
         $matches = $invoice_map[ $key ] ?? array();
         if ( empty( $matches ) ) {
             $missing[] = $invoice;
@@ -3229,7 +3268,7 @@ function wcfh_prepare_delivery_notes( $order_ids, $posted_items, $posted_instruc
             $phone = (string) $order->get_billing_phone();
         }
         $date = $order->get_date_created();
-        $po = isset( $posted_po[ $order_id ] ) ? sanitize_text_field( wp_unslash( $posted_po[ $order_id ] ) ) : (string) $order->get_meta( '_casafan_po_number' );
+        $po = wcfh_format_casafan_po( isset( $posted_po[ $order_id ] ) ? $posted_po[ $order_id ] : $order->get_meta( '_casafan_po_number' ) );
         $xero = isset( $posted_xero[ $order_id ] ) ? sanitize_text_field( wp_unslash( $posted_xero[ $order_id ] ) ) : wcfh_get_order_invoice_number( $order );
         if ( isset( $posted_instructions[ $order_id ] ) ) {
             $instructions = sanitize_textarea_field( wp_unslash( $posted_instructions[ $order_id ] ) );
@@ -4287,8 +4326,8 @@ function wcfh_render_dashboard_page() {
                             <?php foreach ( $po_history as $entry ) : ?>
                                 <tr>
                                     <td><?php echo esc_html( wp_date( 'jS M Y, H:i', (int) ( $entry['placed_ts'] ?? 0 ) ) ); ?></td>
-                                    <td><strong><?php echo esc_html( $entry['po'] ?? '' ); ?></strong></td>
-                                    <td><?php echo implode( '<br>', array_map( 'esc_html', (array) ( $entry['references'] ?? array() ) ) ); ?></td>
+                                    <td><strong><?php echo esc_html( wcfh_format_casafan_po( $entry['po'] ?? '' ) ); ?></strong></td>
+                                    <td><?php echo implode( '<br>', array_map( function ( $reference ) { return esc_html( wcfh_format_casafan_po_references( $reference ) ); }, (array) ( $entry['references'] ?? array() ) ) ); ?></td>
                                     <td>
                                         <?php foreach ( (array) ( $entry['orders'] ?? array() ) as $history_order ) : ?>
                                             <?php if ( ! empty( $history_order['order_url'] ) ) : ?>
@@ -4346,7 +4385,7 @@ function wcfh_render_dashboard_page() {
                 .wcfh-dhl-manual-flag { display:inline-block; padding:1px 4px; border-radius:8px; background:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:9px; font-weight:600; line-height:1.4; }
                 .wcfh-remove-dhl-btn { opacity:.72; transition:opacity .15s ease; }
                 .wcfh-dhl-number:hover .wcfh-remove-dhl-btn, .wcfh-remove-dhl-btn:hover, .wcfh-remove-dhl-btn:focus-visible { opacity:1; }
-                .wcfh-hub-note { display:block; width:100%; min-height:42px; margin:2px 0 6px; resize:vertical; box-sizing:border-box; font-size:11px !important; }
+                .wcfh-hub-note { display:block; width:100%; height:26px; min-height:26px; margin:2px 0 4px; box-sizing:border-box; font-size:11px !important; }
                 .wcfh-manual-dhl-link { display:grid; grid-template-columns:minmax(110px,1fr) minmax(72px,.62fr) auto; align-items:end; gap:4px; margin:4px 0 6px; }
                 .wcfh-manual-dhl-link[hidden] { display:none; }
                 .wcfh-manual-dhl-link label { min-width:0; font-size:10px; font-weight:600; color:#3c434a; }
@@ -4382,7 +4421,7 @@ function wcfh_render_dashboard_page() {
                             <textarea name="wcfh_casafan_custom_address" rows="2" style="display:block;width:100%;margin-top:4px;min-height:52px;resize:vertical;" placeholder="Leave blank to use the default delivery address from Settings"></textarea>
                         </label>
                         <button type="submit" name="wcfh_action" value="send_casafan_po" class="button button-secondary">
-                            ✉️ Email Casafan PO (Casafan PO <?php echo esc_html( $next_po ); ?>)
+                            ✉️ Email Casafan PO (PO <?php echo esc_html( $next_po ); ?>)
                         </button>
                         <button type="submit" name="wcfh_action" value="preview_casafan_po" class="button" formtarget="_blank">
                             🖨️ Preview/Print Casafan PO
@@ -4575,7 +4614,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 270px;">Items &amp; SKUs<br><span style="font-weight:normal;font-size:11px;color:#50575e;">Untick an item (back order) to leave it off the delivery note; lower the qty for part shipments.</span></th>
                         <th style="width: 125px;">Label Instructions</th>
                         <th class="wcfh-sort-header" style="width:42px;" data-sort-key="sortPo"><button type="button" class="wcfh-sort-button">Casafan PO<span class="wcfh-sort-indicator">↕</span></button></th>
-                        <th class="wcfh-sort-header" style="width:40px;" data-sort-key="sortXero"><button type="button" class="wcfh-sort-button">Xero Inv<span class="wcfh-sort-indicator">↕</span></button></th>
+                        <th class="wcfh-sort-header" style="width:60px;" data-sort-key="sortXero"><button type="button" class="wcfh-sort-button">Xero Inv<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th class="wcfh-sort-header" style="width:32px;" data-sort-key="sortCasa"><button type="button" class="wcfh-sort-button">Casa Inv<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th style="width: 34px;">Boxes</th>
                         <th style="width: 42px;">Total kg</th>
@@ -4609,7 +4648,11 @@ function wcfh_render_dashboard_page() {
                                 $date_display = $date_created ? $date_created->date( 'd M y' ) : '—';
 
                                 $saved_xero = wcfh_get_order_invoice_number( $order );
-                                $sent_po           = $order->get_meta( '_casafan_po_number' );
+                                $sent_po           = wcfh_format_casafan_po( $order->get_meta( '_casafan_po_number' ) );
+                                if ( '' !== $sent_po && $sent_po !== (string) $order->get_meta( '_casafan_po_number' ) ) {
+                                    $order->update_meta_data( '_casafan_po_number', $sent_po );
+                                    $order->save();
+                                }
                                 $apc_consignment   = $order->get_meta( '_apc_consignment_number' );
                                 $apc_order_id      = $order->get_meta( '_apc_order_id' );
                                 $apc_location_key  = $order->get_meta( '_apc_location' ) ?: 'loc1';
@@ -4789,7 +4832,7 @@ function wcfh_render_dashboard_page() {
                                               style="width: 100%; font-size: 12px;"
                                               title="Sent to APC Delivery Instructions box on label"><?php echo esc_textarea( $default_instr ); ?></textarea>
                                 </td>
-                                <td>
+                                <td class="wcfh-po-cell">
                                     <input type="text"
                                            name="po_number[<?php echo esc_attr( $order_id ); ?>]"
                                            class="wcfh-compact-input"
@@ -4805,8 +4848,8 @@ function wcfh_render_dashboard_page() {
                                            placeholder="e.g. 6534"
                                            style="width: 100%;" />
                                 </td>
-                                <td>
-                                    <?php echo '' !== $casa_inv ? esc_html( $casa_inv ) : '—'; if ( '' !== $casa_pi ) { echo '<br><span style="font-size:11px;color:#50575e;">PI ' . esc_html( $casa_pi ) . '</span>'; } if ( '' !== $casa_bo ) { echo '<br><span style="font-size:11px;color:#b32d2e;">Back order: ' . esc_html( $casa_bo ) . '</span>'; } ?>
+                                <td class="wcfh-casa-invoice-cell">
+                                    <span class="wcfh-casa-invoice-value"><?php echo '' !== $casa_inv ? esc_html( $casa_inv ) : '—'; ?></span><?php if ( '' !== $casa_pi ) { echo '<br><span style="font-size:11px;color:#50575e;">PI ' . esc_html( $casa_pi ) . '</span>'; } if ( '' !== $casa_bo ) { echo '<br><span style="font-size:11px;color:#b32d2e;">Back order: ' . esc_html( $casa_bo ) . '</span>'; } ?>
                                 </td>
                                 <td>
                                     <input type="number"
@@ -4882,14 +4925,15 @@ function wcfh_render_dashboard_page() {
                                             && wcfh_dhl_identifier_key( $stored_dhl_tracking ) !== wcfh_dhl_identifier_key( $dhl_waybill );
                                         $has_dhl_reference = '' !== $dhl_tracking || '' !== $dhl_waybill;
                                         $dhl_manually_linked = (bool) $order->get_meta( '_wcfh_dhl_manually_linked' );
-                                        $hub_note = (string) $order->get_meta( '_wcfh_hub_internal_note' );
+                                        $hub_note = wcfh_format_hub_note( $order->get_meta( '_wcfh_hub_internal_note' ) );
                                     ?>
                                     <label style="display:block;font-size:10px;font-weight:600;color:#3c434a;">Hub note (internal only)
-                                        <textarea name="hub_note[<?php echo esc_attr( $order_id ); ?>]"
-                                                  class="wcfh-hub-note"
-                                                  rows="2"
-                                                  placeholder="Internal Hub note — never sent to customer"
-                                                  title="Saved to the Hub only; never printed or sent to the customer"><?php echo esc_textarea( $hub_note ); ?></textarea>
+                                        <input type="text"
+                                               name="hub_note[<?php echo esc_attr( $order_id ); ?>]"
+                                               class="wcfh-hub-note"
+                                               value="<?php echo esc_attr( $hub_note ); ?>"
+                                               placeholder="Internal Hub note — never sent to customer"
+                                               title="Saved to the Hub only; never printed or sent to the customer">
                                     </label>
                                     <span class="wcfh-dhl-linked-numbers"<?php if ( ! $has_dhl_reference ) : ?> hidden<?php endif; ?>>
                                         <span class="wcfh-dhl-number wcfh-dhl-number-tracking<?php echo '' === $dhl_tracking ? ' wcfh-dhl-number-missing' : ''; ?>">
@@ -4967,7 +5011,7 @@ function wcfh_render_dashboard_page() {
                                     <?php endif; ?>
                                     <?php foreach ( (array) $order->get_meta( '_wcfh_casafan_po_events' ) as $po_event ) : if ( ! empty( $po_event['po'] ) && ! empty( $po_event['placed_ts'] ) ) : ?>
                                         <span style="display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;">
-                                            <?php echo esc_html( preg_replace( '/^Casafan\s+/i', '', (string) $po_event['po'] ) . ' placed ' . wp_date( 'jS M Y', (int) $po_event['placed_ts'] ) ); ?>
+                                            <?php echo esc_html( wcfh_format_casafan_po( $po_event['po'] ) . ' placed ' . wp_date( 'jS M Y', (int) $po_event['placed_ts'] ) ); ?>
                                         </span><br>
                                     <?php endif; endforeach; ?>
                                     <?php if ( $order->get_meta( '_wcfh_manually_completed' ) ) : ?>
@@ -5507,6 +5551,12 @@ function wcfh_render_dashboard_page() {
             if (!boxEl) return;
             const m = boxEl.name.match(/\[(\d+)\]/);
             if (!m) return;
+            if (m[1] === 'po_number') {
+                const poValue = t.value.trim();
+                if (poValue) {
+                    t.value = 'PO ' + poValue.replace(/^(?:Casafan\s+)?PO[\s\-:]*/i, '').trim();
+                }
+            }
             const orderId = m[1];
             const items = {};
             row.querySelectorAll('.wcfh-dn-line').forEach(function(line) {
@@ -5557,6 +5607,10 @@ function wcfh_render_dashboard_page() {
                 .then(function(result) {
                     if (!result || !result.success) {
                         throw new Error(result && result.data && result.data.message ? result.data.message : 'The Hub value could not be saved.');
+                    }
+                    if (m[1] === 'po_number' && result.data && result.data.value !== undefined) {
+                        t.value = result.data.value;
+                        if (row) row.dataset.sortPo = result.data.value;
                     }
                 })
                 .catch(function(error) {
@@ -5652,6 +5706,11 @@ function wcfh_render_dashboard_page() {
             body.append('order_id', btn.getAttribute('data-order-id'));
             body.append('tracking', tracking);
             body.append('waybill', waybill);
+            const reassignFrom = btn.getAttribute('data-reassign-from');
+            if (reassignFrom) {
+                body.append('reassign_from_order_id', reassignFrom);
+                btn.removeAttribute('data-reassign-from');
+            }
             const controller = new AbortController();
             const timeoutId = setTimeout(function() { controller.abort(); }, 15000);
             fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body, signal: controller.signal })
@@ -5674,6 +5733,55 @@ function wcfh_render_dashboard_page() {
                         const saveError = new Error(result && result.data && result.data.message ? result.data.message : 'The DHL link could not be saved.');
                         saveError.conflictOrder = result && result.data && result.data.conflict_order ? result.data.conflict_order : null;
                         throw saveError;
+                    }
+                    const reassignedOwnerRow = result.data.reassigned_from_order_id
+                        ? orderRows.find(function(candidate) {
+                            const checkbox = candidate.querySelector('input[name="order_ids[]"]');
+                            return checkbox && parseInt(checkbox.value, 10) === parseInt(result.data.reassigned_from_order_id, 10);
+                        })
+                        : null;
+                    if (reassignedOwnerRow) {
+                        if (reassignedOwnerRow.querySelector('.wcfh-archive-order-btn')) {
+                            const ownerIndex = orderRows.indexOf(reassignedOwnerRow);
+                            if (ownerIndex !== -1) orderRows.splice(ownerIndex, 1);
+                            reassignedOwnerRow.remove();
+                        } else {
+                            const oldNumbers = reassignedOwnerRow.querySelector('.wcfh-dhl-linked-numbers');
+                            if (oldNumbers) {
+                                oldNumbers.replaceChildren();
+                                oldNumbers.hidden = true;
+                            }
+                            const oldForm = reassignedOwnerRow.querySelector('.wcfh-manual-dhl-link');
+                            if (oldForm) {
+                                oldForm.hidden = false;
+                                oldForm.querySelectorAll('input').forEach(function(input) { input.value = ''; });
+                                const oldResult = oldForm.querySelector('.wcfh-manual-dhl-link-result');
+                                if (oldResult) oldResult.textContent = '';
+                            }
+                            const oldPo = reassignedOwnerRow.querySelector('input[name^="po_number["]');
+                            if (oldPo) {
+                                oldPo.value = '';
+                                reassignedOwnerRow.dataset.sortPo = '';
+                            }
+                            const oldCasaValueEl = reassignedOwnerRow.querySelector('.wcfh-casa-invoice-value');
+                            if (oldCasaValueEl) oldCasaValueEl.textContent = '—';
+                            reassignedOwnerRow.dataset.sortCasa = '';
+                            const oldShipDate = reassignedOwnerRow.querySelector('.wcfh-dhl-ship-date-cell');
+                            if (oldShipDate) oldShipDate.textContent = '—';
+                            reassignedOwnerRow.dataset.sortDeliveryDate = '';
+                            reassignedOwnerRow.dataset.refs = result.data.reassigned_from_refs || '';
+                            const oldFlag = reassignedOwnerRow.querySelector('.wcfh-fulfillment-flag-cell');
+                            if (oldFlag && result.data.reassigned_from_fulfillment_flag) {
+                                oldFlag.innerHTML = result.data.reassigned_from_fulfillment_flag;
+                            }
+                            reassignedOwnerRow.dataset.fulfillmentStatus = result.data.reassigned_from_fulfillment_status || 'unprocessed';
+                            reassignedOwnerRow.dataset.sortFulfillment = result.data.reassigned_from_fulfillment_label || 'Unprocessed';
+                            reassignedOwnerRow.dataset.sortDhlDate = '';
+                            reassignedOwnerRow.classList.remove('wcfh-st-delivered', 'wcfh-delivered-alt', 'wcfh-st-dhl', 'wcfh-dhl-alt', 'wcfh-st-today', 'wcfh-delivery-today-alt');
+                            if (result.data.reassigned_from_row_class) {
+                                reassignedOwnerRow.classList.add(result.data.reassigned_from_row_class);
+                            }
+                        }
                     }
                     const sourceRow = btn.closest('tr');
                     const matchedElsewhere = result.data.source_order_id && result.data.matched_order_id && result.data.source_order_id !== result.data.matched_order_id;
@@ -5796,6 +5904,18 @@ function wcfh_render_dashboard_page() {
                         if (pending) pending.remove();
                         const targetLinkForm = row.querySelector('.wcfh-manual-dhl-link');
                         if (targetLinkForm) targetLinkForm.hidden = true;
+                        if (result.data.matched_po) {
+                            const targetPo = row.querySelector('input[name^="po_number["]');
+                            if (targetPo) targetPo.value = result.data.matched_po;
+                            row.dataset.sortPo = result.data.matched_po;
+                        }
+                        if (result.data.matched_casa_invoice) {
+                            const targetCasa = row.querySelector('.wcfh-casa-invoice-value');
+                            if (targetCasa) targetCasa.textContent = result.data.matched_casa_invoice;
+                            row.dataset.sortCasa = result.data.matched_casa_invoice;
+                        }
+                        row.dataset.sortDeliveryDate = result.data.matched_delivery_date || '';
+                        row.dataset.refs = result.data.matched_refs || row.dataset.refs || '';
                     }
                     if (box) {
                         box.hidden = true;
@@ -5831,6 +5951,17 @@ function wcfh_render_dashboard_page() {
                             link.style.fontWeight = '600';
                             resultEl.appendChild(br);
                             resultEl.appendChild(link);
+                            if (String(error.conflictOrder.id) !== String(btn.getAttribute('data-order-id'))) {
+                                const reassignBtn = document.createElement('button');
+                                reassignBtn.type = 'button';
+                                reassignBtn.className = 'button button-small wcfh-reassign-manual-dhl-link';
+                                reassignBtn.textContent = 'Reassign to this order';
+                                reassignBtn.style.cssText = 'margin-left:6px;';
+                                reassignBtn.setAttribute('data-order-id', btn.getAttribute('data-order-id'));
+                                reassignBtn.setAttribute('data-nonce', btn.getAttribute('data-nonce'));
+                                reassignBtn.setAttribute('data-reassign-from', error.conflictOrder.id);
+                                resultEl.appendChild(reassignBtn);
+                            }
                         }
                     }
                 })
@@ -5838,6 +5969,25 @@ function wcfh_render_dashboard_page() {
                     clearTimeout(timeoutId);
                     btn.disabled = false;
                 });
+
+        });
+
+        document.addEventListener('click', function(e) {
+            const reassignBtn = e.target.closest('.wcfh-reassign-manual-dhl-link');
+            if (!reassignBtn) return;
+            const box = reassignBtn.closest('.wcfh-manual-dhl-link');
+            const saveBtn = box ? box.querySelector('.wcfh-save-manual-dhl-link') : null;
+            if (!saveBtn) return;
+            if (!window.confirm('Move these DHL identifiers from the linked order to this order?')) return;
+            saveBtn.setAttribute('data-reassign-from', reassignBtn.getAttribute('data-reassign-from'));
+            saveBtn.click();
+        });
+
+        document.addEventListener('input', function(e) {
+            if (!e.target.classList || (!e.target.classList.contains('wcfh-manual-dhl-tracking') && !e.target.classList.contains('wcfh-manual-dhl-waybill'))) return;
+            const box = e.target.closest('.wcfh-manual-dhl-link');
+            const saveBtn = box ? box.querySelector('.wcfh-save-manual-dhl-link') : null;
+            if (saveBtn) saveBtn.removeAttribute('data-reassign-from');
         });
 
         document.addEventListener('click', function(e) {
@@ -6243,7 +6393,7 @@ function wcfh_render_dashboard_page() {
                             if (data.has_po && data.po_display) {
                                 const poBadge = document.createElement('span');
                                 poBadge.style.cssText = 'display:inline-block; background:#e7f5ea; color:#1e7e34; padding:2px 6px; border-radius:3px; font-size:11px; margin-bottom:4px;';
-                                poBadge.textContent = '✓ Casafan PO ' + data.po_display;
+                                poBadge.textContent = '✓ ' + data.po_display;
                                 statusCell.appendChild(poBadge);
                                 statusCell.appendChild(document.createElement('br'));
                             }
@@ -6380,7 +6530,7 @@ function wcfh_get_casafan_po_history() {
         if ( ! isset( $legacy_groups[ $po_key ] ) ) {
             preg_match( '/(\d+)/', $po, $po_digits );
             $legacy_groups[ $po_key ] = array(
-                'po'         => isset( $po_digits[1] ) ? 'Casafan PO ' . $po_digits[1] : $po,
+                'po'         => isset( $po_digits[1] ) ? 'PO ' . $po_digits[1] : wcfh_format_casafan_po( $po ),
                 'placed_ts'  => 0,
                 'references' => array(),
                 'orders'     => array(),
@@ -6406,7 +6556,7 @@ function wcfh_get_casafan_po_history() {
         }
         $matched_event = null;
         foreach ( (array) $order->get_meta( '_wcfh_casafan_po_events' ) as $candidate_event ) {
-            if ( is_array( $candidate_event ) && (string) ( $candidate_event['po'] ?? '' ) === $po ) {
+            if ( is_array( $candidate_event ) && wcfh_casafan_po_history_key( $candidate_event['po'] ?? '' ) === wcfh_casafan_po_history_key( $po ) ) {
                 $matched_event = $candidate_event;
                 break;
             }
@@ -6421,7 +6571,7 @@ function wcfh_get_casafan_po_history() {
         $legacy_po_number = isset( $po_number_match[1] ) ? $po_number_match[1] : '';
         $reference = is_array( $matched_event ) && ! empty( $matched_event['reference'] )
             ? (string) $matched_event['reference']
-            : 'PO' . $legacy_po_number . '/' . $order->get_order_number();
+            : 'PO ' . $legacy_po_number . '/' . $order->get_order_number();
         $legacy_groups[ $po_key ]['references'][] = $reference;
         $items = is_array( $matched_event ) && is_array( $matched_event['items'] ?? null ) ? $matched_event['items'] : array();
         if ( empty( $items ) ) {
@@ -6518,8 +6668,8 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
     $cc_emails    = array_filter( array_map( 'trim', explode( ',', wcfh_sanitize_email_list( get_option( 'wcfh_casafan_cc_emails', '' ) ) ) ) );
     $cc_emails    = array_values( array_diff( $cc_emails, $to ) );
     $po_num       = (int) get_option( 'wcfh_next_po_number', 2952 );
-    $po_reference = 'Casafan PO ' . $po_num;
-    $subject      = sprintf( 'PO%d - New Purchase Order from Henley Fan', $po_num );
+    $po_reference = 'PO ' . $po_num;
+    $subject      = sprintf( 'PO %d - New Purchase Order from Henley Fan', $po_num );
     $admin_name   = trim( (string) get_option( 'wcfh_fulfillment_admin_name', '' ) );
     $message      = trim( sanitize_textarea_field( get_option( 'wcfh_casafan_standard_message', "Hello Casafan Team,\n\nPlease process the following purchase order." ) ) );
     $address      = trim( '' !== $custom_address ? $custom_address : (string) get_option( 'wcfh_casafan_delivery_address', '' ) );
@@ -6556,7 +6706,7 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
         }
         $customer_last_name = trim( (string) ( $order->get_shipping_last_name() ?: $order->get_billing_last_name() ) );
         $rows[] = array(
-            'reference' => sprintf( 'PO%d/%s/%s', $po_num, $order->get_order_number(), $customer_last_name !== '' ? $customer_last_name : 'Unknown' ),
+            'reference' => sprintf( 'PO %d/%s/%s', $po_num, $order->get_order_number(), $customer_last_name !== '' ? $customer_last_name : 'Unknown' ),
             'xero'      => $xero_inv,
             'items'     => $items,
         );
@@ -6674,7 +6824,7 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
         foreach ( $rows as $index => $row ) {
             $history_orders[] = array(
                 'order_id'     => $history_order_ids[ $index ] ?? 0,
-                'order_number' => preg_match( '/^PO\\d+\\/([^\\/]+)/', $row['reference'], $ref_match ) ? $ref_match[1] : '',
+                'order_number' => preg_match( '/^PO\\s*\\d+\\/([^\\/]+)/', $row['reference'], $ref_match ) ? $ref_match[1] : '',
                 'order_url'    => isset( $pending[ $index ]['order'] ) && method_exists( $pending[ $index ]['order'], 'get_edit_order_url' ) ? $pending[ $index ]['order']->get_edit_order_url() : '',
                 'items'        => $row['items'],
             );
@@ -6698,7 +6848,7 @@ function wcfh_send_casafan_po_email( $order_ids, $xero_invoices, $selected_items
             return new WP_Error( 'wcfh_casafan_history_failed', 'The Casafan PO email was sent, but its history record could not be saved. Do not resend it; open the PO history tab to rebuild it from the WooCommerce orders.' );
         }
         return sprintf(
-            '<strong>Success!</strong> <strong>%s</strong> emailed to %s for %d order(s). Next PO is now <strong>Casafan PO %d</strong>.',
+            '<strong>Success!</strong> <strong>%s</strong> emailed to %s for %d order(s). Next PO is now <strong>PO %d</strong>.',
             esc_html( $po_reference ),
             esc_html( implode( ', ', $to ) . ( $cc_emails ? ', cc ' . implode( ', ', $cc_emails ) : '' ) ),
             count( $rows ),
@@ -6799,7 +6949,7 @@ function wcfh_create_apc_hypaship_labels( $order_ids, $xero_invoices, $po_number
             continue;
         }
 
-        $po_val   = isset( $po_numbers[ $id ] ) ? sanitize_text_field( $po_numbers[ $id ] ) : $order->get_meta( '_casafan_po_number' );
+        $po_val   = wcfh_format_casafan_po( isset( $po_numbers[ $id ] ) ? $po_numbers[ $id ] : $order->get_meta( '_casafan_po_number' ) );
         $xero_val = isset( $xero_invoices[ $id ] ) ? sanitize_text_field( $xero_invoices[ $id ] ) : wcfh_get_order_invoice_number( $order );
 
         if ( $po_val !== '' ) {
@@ -7189,12 +7339,15 @@ function wcfh_ajax_save_order_ref() {
         wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
     }
     $value = wp_unslash( isset( $_POST['value'] ) ? (string) $_POST['value'] : '' );
+    if ( 'po_number' === $field ) {
+        $value = wcfh_format_casafan_po( $value );
+    }
     $order->update_meta_data(
         $keys[ $field ],
-        'hub_note' === $field ? sanitize_textarea_field( $value ) : sanitize_text_field( $value )
+        'hub_note' === $field ? wcfh_format_hub_note( $value ) : sanitize_text_field( $value )
     );
     $order->save();
-    wp_send_json_success();
+    wp_send_json_success( array( 'value' => $order->get_meta( $keys[ $field ] ) ) );
 }
 
 function wcfh_find_exact_order_by_number( $order_number ) {
@@ -7588,7 +7741,7 @@ function wcfh_ajax_cancel_apc_consignment() {
     $order->save();
 
     $sent_po    = (string) $order->get_meta( '_casafan_po_number' );
-    $po_display = $sent_po !== '' ? preg_replace( '/^(?:Casafan\s*)?PO[-\s]*/i', '', $sent_po ) : '';
+    $po_display = wcfh_format_casafan_po( $sent_po );
 
     wp_send_json_success( array(
         'order_id'           => $order_id,
