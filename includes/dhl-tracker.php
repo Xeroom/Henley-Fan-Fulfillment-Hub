@@ -4119,8 +4119,12 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
             );
         }
     }
-    $old_tracking = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
-    $old_waybill  = trim( (string) $order->get_meta( '_wcfh_dhl_waybill' ) );
+    $stored_tracking = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+    $old_waybill     = trim( (string) $order->get_meta( '_wcfh_dhl_waybill' ) );
+    $old_tracking    = preg_match( '/^\d{12,20}$/', $stored_tracking ) ? $stored_tracking : '';
+    if ( '' === $old_waybill && preg_match( '/^\d{8,11}$/', $stored_tracking ) ) {
+        $old_waybill = $stored_tracking;
+    }
     if (
         '' !== $old_tracking
         && wcfh_dhl_identifier_key( $old_tracking ) !== wcfh_dhl_identifier_key( $tracking )
@@ -4167,6 +4171,17 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
     ) ) ) );
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
     $identifier_keys = array_values( array_unique( array_map( 'wcfh_dhl_identifier_key', $aliases ) ) );
+    $real_identifier_owners = array();
+    if ( $source_order->get_meta( '_wcfh_temporary_casa_shipment' ) && ! $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+        $selected_order_ids = array_values( array_unique( array_map( 'wcfh_dhl_identifier_key', array_merge(
+            array_filter( array( $stored_tracking, $old_waybill ) ),
+            (array) $order->get_meta( '_wcfh_dhl_aliases' )
+        ) ) ) );
+        if ( array_intersect( $selected_order_ids, $identifier_keys ) ) {
+            $real_identifier_owners[ $order->get_id() ] = $order;
+            $temporary_sources[ $source_order->get_id() ] = $source_order;
+        }
+    }
     do {
         $before = count( $identifier_keys );
         foreach ( $tracked as $tracked_number => $row ) {
@@ -4193,6 +4208,11 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
                     }
                     if ( wcfh_dhl_temporary_order_matches_real_order( $conflict, $order ) ) {
                         $temporary_sources[ $conflict->get_id() ] = $conflict;
+                        continue;
+                    }
+                    if ( $source_order->get_meta( '_wcfh_temporary_casa_shipment' ) && ! $conflict->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+                        $real_identifier_owners[ $conflict->get_id() ] = $conflict;
+                        $temporary_sources[ $source_order->get_id() ] = $source_order;
                         continue;
                     }
                     $error = new WP_Error(
@@ -4237,6 +4257,11 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
                 $temporary_sources[ $candidate_order->get_id() ] = $candidate_order;
                 continue;
             }
+            if ( $source_order->get_meta( '_wcfh_temporary_casa_shipment' ) && ! $candidate_order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+                $real_identifier_owners[ $candidate_order->get_id() ] = $candidate_order;
+                $temporary_sources[ $source_order->get_id() ] = $source_order;
+                continue;
+            }
             $error = new WP_Error(
                 'wcfh_dhl_manual_conflict',
                 sprintf( 'Tracking %s or Waybill %s is already linked to order #%s.', $tracking, $waybill, $candidate_order->get_order_number() )
@@ -4248,6 +4273,39 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
             ), 'wcfh_dhl_manual_conflict' );
             return $error;
         }
+    }
+
+    if ( ! empty( $real_identifier_owners ) ) {
+        if ( count( $real_identifier_owners ) > 1 ) {
+            return new WP_Error(
+                'wcfh_dhl_manual_ambiguous_owner',
+                'Tracking and Waybill identifiers are split across multiple WooCommerce orders. Resolve that conflict before linking.'
+            );
+        }
+        $resolved_order = reset( $real_identifier_owners );
+        $resolved_tracking = trim( (string) $resolved_order->get_meta( '_wcfh_dhl_tracking' ) );
+        $resolved_waybill  = trim( (string) $resolved_order->get_meta( '_wcfh_dhl_waybill' ) );
+        if ( '' === $resolved_waybill && preg_match( '/^\d{8,11}$/', $resolved_tracking ) ) {
+            $resolved_waybill = $resolved_tracking;
+            $resolved_tracking = '';
+        }
+        if (
+            ( '' !== $resolved_tracking && wcfh_dhl_identifier_key( $resolved_tracking ) !== wcfh_dhl_identifier_key( $tracking ) )
+            || ( '' !== $resolved_waybill && wcfh_dhl_identifier_key( $resolved_waybill ) !== wcfh_dhl_identifier_key( $waybill ) )
+        ) {
+            return new WP_Error(
+                'wcfh_dhl_manual_conflict',
+                sprintf( 'WooCommerce order #%s holds different DHL identifiers. No changes were made.', $resolved_order->get_order_number() )
+            );
+        }
+        $order = $resolved_order;
+        $old_tracking = $resolved_tracking;
+        $old_waybill = $resolved_waybill;
+        $aliases = array_values( array_unique( array_merge(
+            $aliases,
+            (array) $order->get_meta( '_wcfh_dhl_aliases' ),
+            array_filter( array( $old_tracking, $old_waybill ) )
+        ) ) );
     }
 
     $row = wcfh_dhl_merge_tracked_rows_for_identifiers( $tracked, $aliases, $tracking );
