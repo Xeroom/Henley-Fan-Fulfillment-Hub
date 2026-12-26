@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.16
+ * Version: 2.47.18
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -5551,12 +5551,6 @@ function wcfh_render_dashboard_page() {
             if (!boxEl) return;
             const m = boxEl.name.match(/\[(\d+)\]/);
             if (!m) return;
-            if (m[1] === 'po_number') {
-                const poValue = t.value.trim();
-                if (poValue) {
-                    t.value = 'PO ' + poValue.replace(/^(?:Casafan\s+)?PO[\s\-:]*/i, '').trim();
-                }
-            }
             const orderId = m[1];
             const items = {};
             row.querySelectorAll('.wcfh-dn-line').forEach(function(line) {
@@ -5586,38 +5580,111 @@ function wcfh_render_dashboard_page() {
             }
         });
 
-        // PO, Xero invoice and internal Hub notes are saved to the order on change.
-        document.addEventListener('change', function(e) {
-            const t = e.target;
-            const m = t && t.name ? t.name.match(/^(po_number|xero_invoice|hub_note)\[(\d+)\]$/) : null;
+        const orderRefSaveState = new WeakMap();
+        function saveOrderRefField(field, force = false) {
+            if (!field || !field.name) return;
+            const m = field.name.match(/^(po_number|xero_invoice|hub_note)\[(\d+)\]$/);
             if (!m) return;
+            const submittedValue = field.value;
+            const state = orderRefSaveState.get(field) || { saved: field.defaultValue, inFlight: null, inFlightValue: null, queued: false };
+            if (state.inFlightValue === submittedValue) return state.inFlight;
+            if (state.inFlight && !force) {
+                state.queued = true;
+                return state.inFlight;
+            }
+            if (state.saved === submittedValue) return Promise.resolve();
+            const revision = Date.now() * 1000 + Math.floor(Math.random() * 1000);
             const body = new URLSearchParams();
             body.append('action', 'wcfh_save_order_ref');
             body.append('nonce', shipDraftNonce);
             body.append('order_id', m[2]);
             body.append('field', m[1]);
-            body.append('value', t.value);
-            const row = t.closest('tr');
+            body.append('value', submittedValue);
+            body.append('revision', revision);
+            const row = field.closest('tr');
             if (row) {
-                if (m[1] === 'po_number') row.dataset.sortPo = t.value;
-                if (m[1] === 'xero_invoice') row.dataset.sortXero = t.value;
+                if (m[1] === 'po_number') row.dataset.sortPo = field.value;
+                if (m[1] === 'xero_invoice') row.dataset.sortXero = field.value;
             }
-            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body })
+            const request = fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body, keepalive: true })
                 .then(function(response) { return response.json(); })
                 .then(function(result) {
                     if (!result || !result.success) {
                         throw new Error(result && result.data && result.data.message ? result.data.message : 'The Hub value could not be saved.');
                     }
-                    if (m[1] === 'po_number' && result.data && result.data.value !== undefined) {
-                        t.value = result.data.value;
-                        if (row) row.dataset.sortPo = result.data.value;
+                    const canonicalValue = result.data && result.data.value !== undefined ? result.data.value : submittedValue;
+                    if (m[1] === 'po_number') {
+                        if (field.value === submittedValue) field.value = canonicalValue;
+                        if (row && field.value === canonicalValue) row.dataset.sortPo = canonicalValue;
                     }
+                    if (m[1] === 'xero_invoice') {
+                        if (field.value === submittedValue) field.value = canonicalValue;
+                        if (row && field.value === canonicalValue) row.dataset.sortXero = canonicalValue;
+                    }
+                    if (m[1] === 'hub_note' && field.value === submittedValue) {
+                        field.value = canonicalValue;
+                    }
+                    state.saved = canonicalValue;
                 })
                 .catch(function(error) {
-                    t.setCustomValidity(error.message || 'The Hub value could not be saved.');
-                    t.reportValidity();
-                    window.setTimeout(function() { t.setCustomValidity(''); }, 3000);
+                    field.setCustomValidity(error.message || 'The Hub value could not be saved.');
+                    field.reportValidity();
+                    window.setTimeout(function() { field.setCustomValidity(''); }, 3000);
+                })
+                .finally(function() {
+                    if (state.inFlight === request) {
+                        state.inFlight = null;
+                        state.inFlightValue = null;
+                        if (state.queued && field.value !== state.saved) {
+                            state.queued = false;
+                            saveOrderRefField(field);
+                        }
+                    }
                 });
+            state.inFlight = request;
+            state.inFlightValue = submittedValue;
+            orderRefSaveState.set(field, state);
+            return request;
+        }
+
+        const hubNoteTimers = new WeakMap();
+        document.addEventListener('input', function(e) {
+            if (!e.target.classList || !e.target.classList.contains('wcfh-hub-note')) return;
+            clearTimeout(hubNoteTimers.get(e.target));
+            hubNoteTimers.set(e.target, setTimeout(function() {
+                const state = orderRefSaveState.get(e.target);
+                if (
+                    (!state && e.target.value !== e.target.defaultValue)
+                    || (state && (e.target.value !== state.saved || (state.inFlightValue && e.target.value !== state.inFlightValue)))
+                ) {
+                    saveOrderRefField(e.target);
+                }
+            }, 300));
+        });
+
+        document.addEventListener('blur', function(e) {
+            if (!e.target.classList || !e.target.classList.contains('wcfh-hub-note')) return;
+            clearTimeout(hubNoteTimers.get(e.target));
+            saveOrderRefField(e.target);
+        }, true);
+
+        window.addEventListener('pagehide', function() {
+            document.querySelectorAll('.wcfh-hub-note').forEach(function(field) {
+                const state = orderRefSaveState.get(field);
+                if (
+                    (!state && field.value !== field.defaultValue)
+                    || (state && (field.value !== state.saved || (state.inFlightValue && field.value !== state.inFlightValue)))
+                ) {
+                    saveOrderRefField(field, true);
+                }
+            });
+        });
+
+        // PO and Xero invoice numbers save on change; Hub notes also save while typing above.
+        document.addEventListener('change', function(e) {
+            const field = e.target;
+            if (!field || !field.name || field.classList.contains('wcfh-hub-note')) return;
+            saveOrderRefField(field);
         });
 
         document.addEventListener('click', function(e) {
@@ -7329,24 +7396,44 @@ function wcfh_ajax_save_dn_note() {
 
 add_action( 'wp_ajax_wcfh_save_order_ref', 'wcfh_ajax_save_order_ref' );
 function wcfh_ajax_save_order_ref() {
+    global $wpdb;
     if ( ! current_user_can( 'manage_woocommerce' ) || ! check_ajax_referer( 'wcfh_save_ship_draft', 'nonce', false ) ) {
         wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
     }
-    $order = wc_get_order( isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0 );
+    $order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+    $order = wc_get_order( $order_id );
     $field = isset( $_POST['field'] ) ? sanitize_key( wp_unslash( $_POST['field'] ) ) : '';
     $keys  = array( 'po_number' => '_casafan_po_number', 'xero_invoice' => '_xero_invoice_number', 'hub_note' => '_wcfh_hub_internal_note' );
     if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || ! isset( $keys[ $field ] ) ) {
         wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
     }
+    $lock_name = 'wcfh_save_order_ref_' . get_current_blog_id() . '_' . $order_id;
+    if ( ! (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock_name ) ) ) {
+        wp_send_json_error( array( 'message' => 'The Hub is still saving another change to this order. Try again.' ), 409 );
+    }
+    $order = wc_get_order( $order_id );
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+        wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
+    }
     $value = wp_unslash( isset( $_POST['value'] ) ? (string) $_POST['value'] : '' );
+    $revision = isset( $_POST['revision'] ) ? (string) absint( $_POST['revision'] ) : null;
     if ( 'po_number' === $field ) {
         $value = wcfh_format_casafan_po( $value );
     }
-    $order->update_meta_data(
-        $keys[ $field ],
-        'hub_note' === $field ? wcfh_format_hub_note( $value ) : sanitize_text_field( $value )
-    );
+    $revision_key = '_wcfh_save_order_ref_revision_' . $field;
+    $current_revision = (string) $order->get_meta( $revision_key );
+    if ( null === $revision || '' === $current_revision || (int) $revision >= (int) $current_revision ) {
+        $order->update_meta_data(
+            $keys[ $field ],
+            'hub_note' === $field ? wcfh_format_hub_note( $value ) : sanitize_text_field( $value )
+        );
+        if ( null !== $revision ) {
+            $order->update_meta_data( $revision_key, $revision );
+        }
+    }
     $order->save();
+    $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
     wp_send_json_success( array( 'value' => $order->get_meta( $keys[ $field ] ) ) );
 }
 
