@@ -3903,6 +3903,127 @@ add_action( 'admin_post_wcfh_dhl_check_all', function () {
     wcfh_dhl_back( trim( $casa_text . ' ' . $notif_text ) );
 } );
 
+add_action( 'admin_post_wcfh_dhl_reset_unassigned', function () {
+    wcfh_dhl_guard( 'wcfh_dhl_reset_unassigned' );
+    if ( ! wcfh_dhl_acquire_lock( 10 ) ) {
+        wcfh_dhl_back( 'A Casa or DHL email check is running. Wait for it to finish before resetting Hub tracking.' );
+    }
+
+    $temporary_ids = array();
+    $page = 1;
+    do {
+        $batch = wc_get_orders( array(
+            'type'       => 'shop_order',
+            'status'     => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ),
+            'limit'      => 100,
+            'page'       => $page,
+            'meta_key'   => '_wcfh_temporary_casa_shipment',
+            'meta_value' => '1',
+            'return'     => 'ids',
+        ) );
+        $temporary_ids = array_merge( $temporary_ids, array_map( 'absint', (array) $batch ) );
+        $page++;
+    } while ( count( (array) $batch ) === 100 );
+    $temporary_ids = array_values( array_unique( array_filter( $temporary_ids ) ) );
+
+    $deleted_orders = 0;
+    $failed_order_ids = array();
+    foreach ( $temporary_ids as $order_id ) {
+        $order = wc_get_order( $order_id );
+        if ( ! $order || ! $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+            continue;
+        }
+        if ( false === $order->delete( true ) ) {
+            $failed_order_ids[] = $order_id;
+            continue;
+        }
+        $deleted_orders++;
+    }
+    $failed_order_map = array_fill_keys( $failed_order_ids, true );
+
+    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $removed_tracking = 0;
+    foreach ( $tracked as $number => $row ) {
+        $linked_id = absint( $row['linked_order_id'] ?? 0 );
+        $temporary_id = absint( $row['temporary_order_id'] ?? 0 );
+        $unlinked_id = absint( $row['unlinked_order_id'] ?? 0 );
+        $linked_order = $linked_id ? wc_get_order( $linked_id ) : null;
+        $unlinked_order = $unlinked_id ? wc_get_order( $unlinked_id ) : null;
+        $assigned_to_real_order = $linked_order
+            && ! is_a( $linked_order, 'WC_Order_Refund' )
+            && ! $linked_order->get_meta( '_wcfh_temporary_casa_shipment' )
+            && ! in_array( $linked_order->get_status(), array( 'trash', 'cancelled' ), true );
+        $retained_by_real_unlink = $unlinked_order
+            && ! is_a( $unlinked_order, 'WC_Order_Refund' )
+            && ! $unlinked_order->get_meta( '_wcfh_temporary_casa_shipment' )
+            && ! in_array( $unlinked_order->get_status(), array( 'trash', 'cancelled' ), true );
+        $failed_identifier_owner = false;
+        if ( ! $assigned_to_real_order ) {
+            $identifiers = array_values( array_unique( array_filter( array_merge(
+                array( (string) $number, (string) ( $row['waybill'] ?? '' ) ),
+                (array) ( $row['aliases'] ?? array() )
+            ) ) ) );
+            foreach ( wcfh_dhl_find_orders_by_identifiers( $identifiers ) as $owner_order ) {
+                if ( isset( $failed_order_map[ (int) $owner_order->get_id() ] ) ) {
+                    $failed_identifier_owner = true;
+                    continue;
+                }
+                if (
+                    $owner_order
+                    && ! is_a( $owner_order, 'WC_Order_Refund' )
+                    && ! $owner_order->get_meta( '_wcfh_temporary_casa_shipment' )
+                    && ! in_array( $owner_order->get_status(), array( 'trash', 'cancelled' ), true )
+                ) {
+                    $assigned_to_real_order = true;
+                    break;
+                }
+            }
+        }
+        $failed_temporary_owner = isset( $failed_order_map[ $temporary_id ] ) || isset( $failed_order_map[ $unlinked_id ] );
+        if ( $assigned_to_real_order || $retained_by_real_unlink || $failed_temporary_owner || $failed_identifier_owner ) {
+            continue;
+        }
+        unset( $tracked[ $number ] );
+        $removed_tracking++;
+    }
+
+    update_option( 'wcfh_dhl_tracked', $tracked, false );
+    foreach ( array(
+        'wcfh_dhl_seen_msgs2',
+        'wcfh_dhl_seen_notif',
+        'wcfh_dhl_waybill_retry_msgs',
+        'wcfh_dhl_waybill_retry_attempts',
+        'wcfh_dhl_waybill_migration_pending',
+        'wcfh_dhl_waybill_migration_token',
+        'wcfh_dhl_waybill_migration_listed',
+        'wcfh_dhl_waybill_link_migration_done',
+        'wcfh_dhl_waybill_migration_active_version',
+        'wcfh_dhl_notification_recovery_attempts',
+        'wcfh_dhl_notification_placeholders_v8',
+    ) as $option ) {
+        delete_option( $option );
+    }
+    update_option( 'wcfh_dhl_last_summary', '', false );
+    wcfh_dhl_release_lock();
+
+    wcfh_dhl_log_history(
+        'Hub tracking reset',
+        sprintf(
+            'Deleted %d unassigned order(s) and cleared %d unassigned tracking row(s). Matched WooCommerce orders were preserved.',
+            $deleted_orders,
+            $removed_tracking
+        )
+    );
+    $failure_note = empty( $failed_order_ids )
+        ? ''
+        : sprintf( ' Warning: %d NOORDER row(s) could not be deleted and were retained for retry: %s.', count( $failed_order_ids ), implode( ', ', array_map( 'strval', $failed_order_ids ) ) );
+    wcfh_dhl_back( sprintf(
+        'Hub tracking reset: permanently deleted %d NOORDER row(s) and cleared %d unassigned tracking/waybill mapping(s). Matched WooCommerce orders were preserved. Run Check Casa & DHL Emails Now to rebuild.',
+        $deleted_orders,
+        $removed_tracking
+    ) . $failure_note );
+} );
+
 add_action( 'admin_post_wcfh_dhl_test_linkage', function () {
     wcfh_dhl_guard( 'wcfh_dhl_test_linkage' );
     $test = wcfh_dhl_test_linkage_rows( 8 );
