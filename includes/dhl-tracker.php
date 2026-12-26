@@ -1526,12 +1526,12 @@ function wcfh_dhl_unmatched_placeholder( $number, $row ) {
     if ( is_wp_error( $order ) || ! $order ) {
         return null;
     }
-    $order->set_billing_first_name( 'Henley Fan Hub -' );
-    $order->set_billing_last_name( 'Missing Order' );
-    $order->set_billing_company( 'Henley Fan Hub - Missing Order' );
-    $order->set_shipping_first_name( 'Henley Fan Hub -' );
-    $order->set_shipping_last_name( 'Missing Order' );
-    $order->set_shipping_company( 'Henley Fan Hub - Missing Order' );
+    $order->set_billing_first_name( 'No matching' );
+    $order->set_billing_last_name( 'order found' );
+    $order->set_billing_company( 'No matching order found' );
+    $order->set_shipping_first_name( 'No matching' );
+    $order->set_shipping_last_name( 'order found' );
+    $order->set_shipping_company( 'No matching order found' );
     $order->update_meta_data( '_order_number', wcfh_dhl_next_temporary_order_number() );
     $order->update_meta_data( '_wcfh_temporary_casa_shipment', '1' );
     $order->update_meta_data( '_wcfh_temporary_dhl_tracking', (string) $number );
