@@ -1489,7 +1489,11 @@ function wcfh_dhl_ensure_temporary_order_reference( $order ) {
         $order->save();
         return $reference;
     }
-    return '';
+    $reference = wcfh_dhl_next_temporary_order_number();
+    $order->update_meta_data( '_order_number', $reference );
+    $order->update_meta_data( '_wcfh_temporary_order_reference', $reference );
+    $order->save();
+    return $reference;
 }
 
 function wcfh_dhl_temporary_order_accepts_row( $order, $row ) {
@@ -2069,6 +2073,46 @@ function wcfh_dhl_display_order_number( $order ) {
     }
     return (string) $order->get_order_number();
 }
+
+add_filter( 'woocommerce_order_number', function ( $order_number, $order ) {
+    if ( ! $order || ! $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+        return $order_number;
+    }
+    $reference = trim( (string) $order->get_meta( '_wcfh_temporary_order_reference' ) );
+    if ( preg_match( '/^NOORDER\d+$/', $reference ) ) {
+        return $reference;
+    }
+    $reference = trim( (string) $order->get_meta( '_order_number' ) );
+    return preg_match( '/^NOORDER\d+$/', $reference ) ? $reference : $order_number;
+}, 10, 2 );
+
+add_action( 'admin_init', function () {
+    if ( '1' === (string) get_option( 'wcfh_dhl_noorder_reference_repair_v1' ) ) {
+        return;
+    }
+    if ( ! function_exists( 'wc_get_orders' ) ) {
+        return;
+    }
+    $page = 1;
+    do {
+        $batch = wc_get_orders( array(
+            'type'       => 'shop_order',
+            'status'     => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ),
+            'limit'      => 100,
+            'page'       => $page,
+            'meta_key'   => '_wcfh_temporary_casa_shipment',
+            'meta_value' => '1',
+        ) );
+        foreach ( (array) $batch as $temporary_order ) {
+            if ( ! $temporary_order || is_a( $temporary_order, 'WC_Order_Refund' ) ) {
+                continue;
+            }
+            wcfh_dhl_ensure_temporary_order_reference( $temporary_order );
+        }
+        $page++;
+    } while ( count( (array) $batch ) === 100 );
+    update_option( 'wcfh_dhl_noorder_reference_repair_v1', '1', false );
+} );
 
 function wcfh_dhl_recent_shipment_orders() {
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
