@@ -1065,6 +1065,11 @@ function wcfh_dhl_extract_po( $text ) {
     return preg_match( '/\bPO\s*[:#.\-]?\s*(\d{3,8})\b/i', wp_strip_all_tags( $text ), $m ) ? $m[1] : '';
 }
 
+function wcfh_dhl_normalize_po_value( $value ) {
+    $value = trim( (string) $value );
+    return preg_match( '/^\d{3,8}$/', $value ) ? $value : wcfh_dhl_extract_po( $value );
+}
+
 // Orders whose stored PO (e.g. "Casafan PO 2955") contains this exact number.
 function wcfh_dhl_find_orders_by_po( $po ) {
     if ( '' === $po || ! function_exists( 'wc_get_orders' ) ) {
@@ -1083,13 +1088,11 @@ function wcfh_dhl_find_orders_by_po( $po ) {
     } ) );
 }
 
-function wcfh_dhl_find_orders_by_po_invoice( $po, $invoice = '' ) {
-    $po_orders = wcfh_dhl_find_orders_by_po( (string) $po );
-    $invoice   = trim( (string) $invoice );
+function wcfh_dhl_find_orders_by_invoice( $invoice ) {
+    $invoice = trim( (string) $invoice );
     if ( '' === $invoice ) {
-        return $po_orders;
+        return array();
     }
-
     $invoice_orders = array();
     if ( function_exists( 'wcfh_normalize_invoice_key' ) && function_exists( 'wcfh_build_xero_invoice_map' ) ) {
         $invoice_map = wcfh_build_xero_invoice_map();
@@ -1124,20 +1127,35 @@ function wcfh_dhl_find_orders_by_po_invoice( $po, $invoice = '' ) {
         }
         return $unique;
     }, array() ) ) );
+    return $invoice_orders;
+}
 
-    if ( empty( $po_orders ) ) {
-        return count( $invoice_orders ) === 1 ? $invoice_orders : array();
+function wcfh_dhl_real_order_candidates_by_po_invoice( $po, $invoice = '' ) {
+    $po_candidates = wcfh_dhl_find_orders_by_po( (string) $po );
+    $invoice_candidates = wcfh_dhl_find_orders_by_invoice( $invoice );
+    if ( ! empty( $po_candidates ) && ! empty( $invoice_candidates ) ) {
+        $invoice_ids = array_fill_keys( array_map( function ( $order ) {
+            return (int) $order->get_id();
+        }, $invoice_candidates ), true );
+        $intersection = array_values( array_filter( $po_candidates, function ( $order ) use ( $invoice_ids ) {
+            return isset( $invoice_ids[ (int) $order->get_id() ] );
+        } ) );
+        if ( ! empty( $intersection ) ) {
+            return $intersection;
+        }
     }
-    if ( empty( $invoice_orders ) ) {
-        return count( $po_orders ) === 1 ? $po_orders : array();
-    }
-    $invoice_ids = array_fill_keys( array_map( function ( $order ) {
-        return (int) $order->get_id();
-    }, $invoice_orders ), true );
-    $matches = array_values( array_filter( $po_orders, function ( $order ) use ( $invoice_ids ) {
-        return isset( $invoice_ids[ (int) $order->get_id() ] );
-    } ) );
-    return count( $matches ) === 1 ? $matches : array();
+    $candidates = array_merge( $po_candidates, $invoice_candidates );
+    return array_values( array_reduce( $candidates, function ( $unique, $order ) {
+        if ( $order && ! is_a( $order, 'WC_Order_Refund' ) && ! $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+            $unique[ $order->get_id() ] = $order;
+        }
+        return $unique;
+    }, array() ) );
+}
+
+function wcfh_dhl_find_orders_by_po_invoice( $po, $invoice = '' ) {
+    $candidates = wcfh_dhl_real_order_candidates_by_po_invoice( $po, $invoice );
+    return 1 === count( $candidates ) ? $candidates : array();
 }
 
 // Puts the DHL number on the order(s) holding this Casa PO and moves them to "DHL shipped". Returns orders updated.
@@ -1204,9 +1222,12 @@ function wcfh_dhl_rematch_temporary_rows( &$tracked ) {
         }
         $po = trim( (string) ( $row['po'] ?? '' ) );
         if ( '' === $po ) {
-            $po = wcfh_dhl_extract_po( (string) $placeholder->get_meta( '_casafan_po_number' ) );
+            $po = wcfh_dhl_normalize_po_value( $placeholder->get_meta( '_casafan_po_number' ) );
         }
         $invoice = trim( (string) $placeholder->get_meta( '_wcfh_casa_invoice' ) );
+        if ( '' === $invoice ) {
+            $invoice = trim( (string) ( $row['invoice'] ?? '' ) );
+        }
         $matches = wcfh_dhl_find_orders_by_po_invoice( $po, $invoice );
         if ( '' === $po && '' === $invoice ) {
             continue;
@@ -1227,7 +1248,7 @@ function wcfh_dhl_rematch_temporary_rows( &$tracked ) {
         if ( '' !== $invoice && '' === trim( (string) $target->get_meta( '_wcfh_casa_invoice' ) ) ) {
             $target->update_meta_data( '_wcfh_casa_invoice', $invoice );
         }
-        foreach ( array( '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_delivered', '_wcfh_dhl_manually_linked', '_casafan_po_number' ) as $key ) {
+        foreach ( array( '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_delivered', '_wcfh_dhl_manually_linked', '_wcfh_casa_invoice', '_casafan_po_number' ) as $key ) {
             if ( '' === trim( (string) $target->get_meta( $key ) ) ) {
                 $value = trim( (string) $placeholder->get_meta( $key ) );
                 if ( '' !== $value ) {
@@ -1407,11 +1428,23 @@ function wcfh_dhl_link_invoice( $po, $invoice ) {
         'meta_key' => '_wcfh_temporary_casa_shipment',
         'meta_value' => '1',
     ) ) as $temporary ) {
-        $temporary_po = wcfh_dhl_extract_po( (string) $temporary->get_meta( '_casafan_po_number' ) );
+        $temporary_po = wcfh_dhl_normalize_po_value( $temporary->get_meta( '_casafan_po_number' ) );
         if ( '' !== $temporary_po && $temporary_po === (string) $po ) {
             $temporary->update_meta_data( '_wcfh_casa_invoice', (string) $invoice );
             $temporary->save();
         }
+    }
+    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $tracked_changed = false;
+    foreach ( $tracked as &$tracked_row ) {
+        if ( wcfh_dhl_normalize_po_value( $tracked_row['po'] ?? '' ) === (string) $po ) {
+            $tracked_row['invoice'] = (string) $invoice;
+            $tracked_changed = true;
+        }
+    }
+    unset( $tracked_row );
+    if ( $tracked_changed ) {
+        update_option( 'wcfh_dhl_tracked', $tracked, false );
     }
     return $count;
 }
@@ -1433,80 +1466,75 @@ function wcfh_dhl_next_temporary_order_number() {
     return $number;
 }
 
-function wcfh_dhl_normalize_temporary_order_numbers() {
-    $renumbered = 0;
-    $page       = 1;
-    do {
-        $batch = wc_get_orders( array(
-            'type'       => 'shop_order',
-            'status'     => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ),
-            'limit'      => 100,
-            'page'       => $page,
-            'meta_key'   => '_wcfh_temporary_casa_shipment',
-            'meta_value' => '1',
-        ) );
-        foreach ( (array) $batch as $order ) {
-            if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
-                continue;
-            }
-            $stored_number = trim( (string) $order->get_meta( '_order_number' ) );
-            if ( preg_match( '/^NOORDER\d+$/', $stored_number ) ) {
-                $history = (array) $order->get_meta( '_wcfh_no_match_number_history' );
-                $original_number = '';
-                foreach ( $history as $historical_number ) {
-                    if ( preg_match( '/^NOORDER\d+$/', trim( (string) $historical_number ) ) ) {
-                        $original_number = trim( (string) $historical_number );
-                        break;
-                    }
-                }
-                $original_owner_ids = '' !== $original_number
-                    ? wc_get_orders( array(
-                        'type'       => 'shop_order',
-                        'status'     => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ),
-                        'limit'      => 2,
-                        'return'     => 'ids',
-                        'meta_key'   => '_order_number',
-                        'meta_value' => $original_number,
-                    ) )
-                    : array();
-                $restore_original = '' !== $original_number
-                    && $original_number !== $stored_number
-                    && ! array_filter( (array) $original_owner_ids, function ( $owner_id ) use ( $order ) {
-                        return (int) $owner_id !== (int) $order->get_id();
-                    } );
-                if ( $restore_original ) {
-                    $order->update_meta_data( '_order_number', $original_number );
-                    $order->add_order_note( sprintf(
-                        'Original assigned no-match reference %s restored; it replaced later automatic reference %s.',
-                        $original_number,
-                        $stored_number
-                    ) );
-                    $order->save();
-                    $renumbered++;
-                }
-                continue;
-            }
-            $old_number = (string) $order->get_meta( '_order_number' );
-            $new_number = wcfh_dhl_next_temporary_order_number();
-            if ( '' !== $old_number && $old_number !== $new_number ) {
-                $history = (array) $order->get_meta( '_wcfh_no_match_number_history' );
-                $history[] = $old_number;
-                $order->update_meta_data( '_wcfh_no_match_number_history', array_values( array_unique( $history ) ) );
-            }
-            $order->update_meta_data( '_order_number', $new_number );
-            $order->add_order_note( sprintf( 'No-match reference changed from %s to %s. The WooCommerce order record was retained.', $order->get_order_number(), $new_number ) );
-            $order->save();
-            $renumbered++;
+function wcfh_dhl_ensure_temporary_order_reference( $order ) {
+    if ( ! $order || ! $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+        return '';
+    }
+    $reference = trim( (string) $order->get_meta( '_wcfh_temporary_order_reference' ) );
+    if ( preg_match( '/^NOORDER\d+$/', $reference ) ) {
+        return $reference;
+    }
+    foreach ( (array) $order->get_meta( '_wcfh_no_match_number_history' ) as $historical_reference ) {
+        $historical_reference = trim( (string) $historical_reference );
+        if ( preg_match( '/^NOORDER\d+$/', $historical_reference ) ) {
+            $reference = $historical_reference;
+            break;
         }
-        $page++;
-    } while ( count( (array) $batch ) === 100 );
-    return $renumbered;
+    }
+    if ( ! preg_match( '/^NOORDER\d+$/', $reference ) ) {
+        $reference = trim( (string) $order->get_meta( '_order_number' ) );
+    }
+    if ( preg_match( '/^NOORDER\d+$/', $reference ) ) {
+        $order->update_meta_data( '_wcfh_temporary_order_reference', $reference );
+        $order->save();
+        return $reference;
+    }
+    return '';
+}
+
+function wcfh_dhl_temporary_order_accepts_row( $order, $row ) {
+    if (
+        ! $order
+        || ! $order->get_meta( '_wcfh_temporary_casa_shipment' )
+        || ! in_array( $order->get_status(), array( 'pending', 'processing', 'on-hold' ), true )
+    ) {
+        return false;
+    }
+    $row_po = wcfh_dhl_normalize_po_value( $row['po'] ?? '' );
+    $order_po = wcfh_dhl_normalize_po_value( $order->get_meta( '_casafan_po_number' ) );
+    $row_invoice = trim( (string) ( $row['invoice'] ?? '' ) );
+    $order_invoice = trim( (string) $order->get_meta( '_wcfh_casa_invoice' ) );
+    if ( '' !== $row_po && '' !== $order_po && $row_po !== $order_po ) {
+        return false;
+    }
+    if (
+        '' !== $row_invoice
+        && '' !== $order_invoice
+        && function_exists( 'wcfh_normalize_invoice_key' )
+        && wcfh_normalize_invoice_key( $row_invoice ) !== wcfh_normalize_invoice_key( $order_invoice )
+    ) {
+        return false;
+    }
+    $changed = false;
+    if ( '' !== $row_po && '' === $order_po ) {
+        $order->update_meta_data( '_casafan_po_number', $row_po );
+        $changed = true;
+    }
+    if ( '' !== $row_invoice && '' === $order_invoice ) {
+        $order->update_meta_data( '_wcfh_casa_invoice', $row_invoice );
+        $changed = true;
+    }
+    wcfh_dhl_ensure_temporary_order_reference( $order );
+    if ( $changed ) {
+        $order->save();
+    }
+    return true;
 }
 
 function wcfh_dhl_unmatched_placeholder( $number, $row ) {
     $order = $row['temporary_order_id'] ?? 0 ? wc_get_order( absint( $row['temporary_order_id'] ) ) : null;
     if ( $order && ! is_a( $order, 'WC_Order_Refund' ) && 'trash' !== $order->get_status() ) {
-        return $order;
+        return wcfh_dhl_temporary_order_accepts_row( $order, $row ) ? $order : null;
     }
     $existing = wc_get_orders( array(
         'type'       => 'shop_order',
@@ -1516,7 +1544,63 @@ function wcfh_dhl_unmatched_placeholder( $number, $row ) {
         'meta_value' => (string) $number,
     ) );
     if ( ! empty( $existing ) && ! is_a( $existing[0], 'WC_Order_Refund' ) ) {
-        return $existing[0];
+        return wcfh_dhl_temporary_order_accepts_row( $existing[0], $row ) ? $existing[0] : null;
+    }
+    $po = trim( (string) ( $row['po'] ?? '' ) );
+    $invoice = trim( (string) ( $row['invoice'] ?? '' ) );
+    if ( '' !== $po || '' !== $invoice ) {
+        $temporary_matches = array_values( array_filter(
+            (array) wc_get_orders( array(
+                'type'       => 'shop_order',
+                'status'     => array( 'wc-pending', 'wc-processing', 'wc-on-hold' ),
+                'limit'      => 100,
+                'meta_key'   => '_wcfh_temporary_casa_shipment',
+                'meta_value' => '1',
+            ) ),
+            function ( $temporary ) use ( $po, $invoice ) {
+                if ( ! $temporary || is_a( $temporary, 'WC_Order_Refund' ) ) {
+                    return false;
+                }
+                $temporary_po = wcfh_dhl_normalize_po_value( $temporary->get_meta( '_casafan_po_number' ) );
+                $temporary_invoice = trim( (string) $temporary->get_meta( '_wcfh_casa_invoice' ) );
+                $po_matches = '' !== $po && $temporary_po === (string) $po;
+                $invoice_matches = '' !== $invoice
+                    && function_exists( 'wcfh_normalize_invoice_key' )
+                    && wcfh_normalize_invoice_key( $temporary_invoice ) === wcfh_normalize_invoice_key( $invoice );
+                return $po_matches || $invoice_matches;
+            }
+        ) );
+        if ( 1 === count( $temporary_matches ) ) {
+            $reused = $temporary_matches[0];
+            if ( ! wcfh_dhl_temporary_order_accepts_row( $reused, $row ) ) {
+                return null;
+            }
+            $old_tracking = trim( (string) $reused->get_meta( '_wcfh_dhl_tracking' ) );
+            $aliases = array_values( array_unique( array_merge(
+                (array) $reused->get_meta( '_wcfh_dhl_aliases' ),
+                array_filter( array( $old_tracking ) ),
+                (array) ( $row['aliases'] ?? array() ),
+                array_filter( array( (string) ( $row['waybill'] ?? '' ) ) )
+            ) ) );
+            $reused->update_meta_data( '_wcfh_temporary_dhl_tracking', (string) $number );
+            $reused->update_meta_data( '_wcfh_dhl_tracking', (string) $number );
+            wcfh_dhl_store_order_aliases(
+                $reused,
+                (string) $number,
+                $aliases,
+                (string) ( $row['waybill'] ?? '' )
+            );
+            $reused->add_order_note( sprintf(
+                'Existing %s reused for DHL tracking %s because its Casafan PO or invoice already matches.',
+                wcfh_dhl_display_order_number( $reused ),
+                $number
+            ) );
+            $reused->save();
+            return $reused;
+        }
+        if ( count( $temporary_matches ) > 1 ) {
+            return null;
+        }
     }
 
     $order = wc_create_order( array(
@@ -1532,8 +1616,13 @@ function wcfh_dhl_unmatched_placeholder( $number, $row ) {
     $order->set_shipping_first_name( 'No matching' );
     $order->set_shipping_last_name( 'order found' );
     $order->set_shipping_company( 'No matching order found' );
-    $order->update_meta_data( '_order_number', wcfh_dhl_next_temporary_order_number() );
+    $no_match_reference = wcfh_dhl_next_temporary_order_number();
+    $order->update_meta_data( '_order_number', $no_match_reference );
+    $order->update_meta_data( '_wcfh_temporary_order_reference', $no_match_reference );
     $order->update_meta_data( '_wcfh_temporary_casa_shipment', '1' );
+    if ( '' !== $invoice ) {
+        $order->update_meta_data( '_wcfh_casa_invoice', $invoice );
+    }
     $order->update_meta_data( '_wcfh_temporary_dhl_tracking', (string) $number );
     $order->update_meta_data( '_wcfh_dhl_tracking', (string) $number );
     wcfh_dhl_store_order_aliases( $order, (string) $number, (array) ( $row['aliases'] ?? array() ) );
@@ -1961,7 +2050,19 @@ foreach ( array(
 
 function wcfh_dhl_display_order_number( $order ) {
     if ( $order && $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
-        $reference = trim( (string) $order->get_meta( '_order_number' ) );
+        $reference = trim( (string) $order->get_meta( '_wcfh_temporary_order_reference' ) );
+        if ( ! preg_match( '/^NOORDER\d+$/', $reference ) ) {
+            foreach ( (array) $order->get_meta( '_wcfh_no_match_number_history' ) as $historical_reference ) {
+                $historical_reference = trim( (string) $historical_reference );
+                if ( preg_match( '/^NOORDER\d+$/', $historical_reference ) ) {
+                    $reference = $historical_reference;
+                    break;
+                }
+            }
+        }
+        if ( ! preg_match( '/^NOORDER\d+$/', $reference ) ) {
+            $reference = trim( (string) $order->get_meta( '_order_number' ) );
+        }
         if ( preg_match( '/^NOORDER\d+$/', $reference ) ) {
             return $reference;
         }
@@ -2089,7 +2190,6 @@ function wcfh_dhl_reconcile_dashboard_duplicates() {
         return 0;
     }
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
-    wcfh_dhl_normalize_temporary_order_numbers();
     $merged  = wcfh_dhl_reconcile_duplicate_temporary_orders( $tracked, false );
     if ( $merged ) {
         update_option( 'wcfh_dhl_tracked', $tracked, false );
@@ -2452,15 +2552,32 @@ function wcfh_dhl_run() {
         if ( 'gmail' !== ( $row['source'] ?? '' ) && ! $placeholder ) {
             continue;
         }
-        $invoice = $placeholder ? trim( (string) $placeholder->get_meta( '_wcfh_casa_invoice' ) ) : '';
-        $matched_orders = '' !== $po || '' !== $invoice
-            ? wcfh_dhl_find_orders_by_po_invoice( $po, $invoice )
+        $invoice = $placeholder ? trim( (string) $placeholder->get_meta( '_wcfh_casa_invoice' ) ) : trim( (string) ( $row['invoice'] ?? '' ) );
+        $real_candidates = '' !== $po || '' !== $invoice
+            ? wcfh_dhl_real_order_candidates_by_po_invoice( $po, $invoice )
             : array();
+        if ( count( $real_candidates ) > 1 ) {
+            $details[] = $number . ' -> PO/invoice matches multiple WooCommerce orders; left unchanged';
+            $unmatched[] = '' !== $po ? $po : 'invoice ' . $invoice;
+            continue;
+        }
+        $matched_orders = 1 === count( $real_candidates ) ? $real_candidates : array();
         $known_waybill = $placeholder ? trim( (string) $placeholder->get_meta( '_wcfh_dhl_waybill' ) ) : trim( (string) ( $row['waybill'] ?? '' ) );
         $linked_order_ids = ! empty( $matched_orders )
             ? wcfh_dhl_link_orders( (string) $number, $po, $invoice, $matched_orders, $known_waybill )
             : array();
         if ( ! empty( $linked_order_ids ) ) {
+            if ( '' !== $invoice ) {
+                foreach ( $matched_orders as $matched_order ) {
+                    if (
+                        in_array( $matched_order->get_id(), $linked_order_ids, true )
+                        && '' === trim( (string) $matched_order->get_meta( '_wcfh_casa_invoice' ) )
+                    ) {
+                        $matched_order->update_meta_data( '_wcfh_casa_invoice', $invoice );
+                        $matched_order->save();
+                    }
+                }
+            }
             if ( $placeholder ) {
                 foreach ( $matched_orders as $matched_order ) {
                     if ( ! in_array( $matched_order->get_id(), $linked_order_ids, true ) ) {
@@ -2474,6 +2591,7 @@ function wcfh_dhl_run() {
                         '_wcfh_dhl_delivery_date',
                         '_wcfh_dhl_delivered',
                         '_wcfh_dhl_manually_linked',
+                        '_wcfh_casa_invoice',
                         '_casafan_po_number',
                     ) as $transfer_key ) {
                         if ( '' !== trim( (string) $matched_order->get_meta( $transfer_key ) ) ) {
@@ -2500,6 +2618,10 @@ function wcfh_dhl_run() {
                     $placeholder->save();
                 }
             }
+        } elseif ( 1 === count( $real_candidates ) ) {
+            $details[] = $number . ' -> matched WooCommerce order could not accept the DHL identifiers; no NOORDER row created';
+            $unmatched[] = '' !== $po ? $po : 'invoice ' . $invoice;
+            continue;
         } elseif ( 'gmail' === ( $row['source'] ?? '' ) || $placeholder ) {
             $placeholder = wcfh_dhl_unmatched_placeholder( (string) $number, $row );
             if ( $placeholder ) {
@@ -3162,6 +3284,68 @@ function wcfh_dhl_poll_notifications() {
         $date = wcfh_dhl_notification_date( $subject, $text, $sent );
         $identifiers = array_values( array_unique( array_merge( array( $number ), $notification_numbers, $resolved_identifiers ) ) );
         $orders = wcfh_dhl_find_orders_by_identifiers( $identifiers );
+        $identifier_temporary_orders = array_values( array_filter( $orders, function ( $order ) {
+            return $order->get_meta( '_wcfh_temporary_casa_shipment' )
+                && ! in_array( $order->get_status(), array( 'cancelled', 'trash' ), true );
+        } ) );
+        if ( 1 === count( $identifier_temporary_orders ) ) {
+            $identifier_temporary = $identifier_temporary_orders[0];
+            $tracked_match = (array) ( wcfh_dhl_tracked_row_for_identifier( $number, $tracked )['row'] ?? array() );
+            $match_po = wcfh_dhl_normalize_po_value( $tracked_match['po'] ?? '' );
+            if ( '' === $match_po ) {
+                $match_po = wcfh_dhl_normalize_po_value( $identifier_temporary->get_meta( '_casafan_po_number' ) );
+            }
+            $match_invoice = trim( (string) $identifier_temporary->get_meta( '_wcfh_casa_invoice' ) );
+            if ( '' === $match_invoice ) {
+                $match_invoice = trim( (string) ( $tracked_match['invoice'] ?? '' ) );
+            }
+            $reference_candidates = wcfh_dhl_real_order_candidates_by_po_invoice( $match_po, $match_invoice );
+            if ( count( $reference_candidates ) > 1 ) {
+                $lines[] = implode( ', ', $notification_numbers ) . ' -> left unchanged because the PO/invoice matches multiple WooCommerce orders';
+                continue;
+            }
+            if ( 1 === count( $reference_candidates ) ) {
+                $reference_target = $reference_candidates[0];
+                $linked_ids = wcfh_dhl_link_orders(
+                    (string) $number,
+                    $match_po,
+                    $match_invoice,
+                    $reference_candidates,
+                    (string) ( $tracked_match['waybill'] ?? $identifier_temporary->get_meta( '_wcfh_dhl_waybill' ) )
+                );
+                if ( 1 !== count( $linked_ids ) ) {
+                    $lines[] = implode( ', ', $notification_numbers ) . ' -> matched WooCommerce order could not accept the DHL identifiers; NOORDER retained';
+                } else {
+                    foreach ( array(
+                        '_wcfh_dhl_ship_date',
+                        '_wcfh_dhl_delivery_date',
+                        '_wcfh_dhl_delivered',
+                        '_wcfh_dhl_manually_linked',
+                        '_wcfh_casa_invoice',
+                        '_casafan_po_number',
+                    ) as $transfer_key ) {
+                        if ( '' !== trim( (string) $reference_target->get_meta( $transfer_key ) ) ) {
+                            continue;
+                        }
+                        $transfer_value = trim( (string) $identifier_temporary->get_meta( $transfer_key ) );
+                        if ( '' !== $transfer_value ) {
+                            $reference_target->update_meta_data( $transfer_key, $transfer_value );
+                        }
+                    }
+                    $reference_target->save();
+                    if ( '' !== $match_invoice && '' === trim( (string) $reference_target->get_meta( '_wcfh_casa_invoice' ) ) ) {
+                        $reference_target->update_meta_data( '_wcfh_casa_invoice', $match_invoice );
+                        $reference_target->save();
+                    }
+                    $identifier_temporary->update_status( 'cancelled', 'NOORDER shipment matched to an existing WooCommerce order by Casafan PO or invoice.' );
+                    $tracked_match['linked_order_id'] = $reference_target->get_id();
+                    $tracked_match['linked'] = true;
+                    unset( $tracked_match['temporary_order_id'] );
+                    $tracked[ $number ] = $tracked_match;
+                    $orders = array( $reference_target );
+                }
+            }
+        }
         $real_orders = array_values( array_filter( $orders, function ( $order ) {
             return ! $order->get_meta( '_wcfh_temporary_casa_shipment' )
                 && ! in_array( $order->get_status(), array( 'cancelled', 'trash' ), true );
@@ -3541,19 +3725,49 @@ function wcfh_dhl_poll_notifications() {
                 unset( $tracked_row['waybill'] );
                 $tracked_row['waybill_ambiguous'] = true;
             }
-            $placeholder = wcfh_dhl_unmatched_placeholder( $number, $tracked_row );
-            if ( ! $placeholder ) {
-                $placeholder_failed = true;
-                if ( ! $already_seen ) {
-                    array_pop( $seen );
-                }
-                $lines[] = $number . ' -> no matching order; temporary order could not be created';
+            $po = wcfh_dhl_normalize_po_value( $tracked_row['po'] ?? '' );
+            $invoice = trim( (string) ( $tracked_row['invoice'] ?? '' ) );
+            $real_candidates = wcfh_dhl_real_order_candidates_by_po_invoice( $po, $invoice );
+            if ( count( $real_candidates ) > 1 ) {
+                $lines[] = $number . ' -> PO/invoice matches multiple WooCommerce orders; no NOORDER row created';
                 continue;
             }
-            $tracked_row['temporary_order_id'] = $placeholder->get_id();
-            $tracked[ $number ]                  = $tracked_row;
-            $orders = array( $placeholder );
-            $created_placeholder = true;
+            if ( 1 === count( $real_candidates ) ) {
+                $linked_ids = wcfh_dhl_link_orders(
+                    (string) $number,
+                    $po,
+                    $invoice,
+                    $real_candidates,
+                    (string) ( $tracked_row['waybill'] ?? '' )
+                );
+                if ( 1 !== count( $linked_ids ) ) {
+                    $lines[] = $number . ' -> matched WooCommerce order could not accept the DHL identifiers; no NOORDER row created';
+                    continue;
+                }
+                $matched_order = $real_candidates[0];
+                if ( '' !== $invoice && '' === trim( (string) $matched_order->get_meta( '_wcfh_casa_invoice' ) ) ) {
+                    $matched_order->update_meta_data( '_wcfh_casa_invoice', $invoice );
+                    $matched_order->save();
+                }
+                $tracked_row['linked_order_id'] = $matched_order->get_id();
+                $tracked_row['linked'] = true;
+                $tracked[ $number ] = $tracked_row;
+                $orders = array( $matched_order );
+            } else {
+                $placeholder = wcfh_dhl_unmatched_placeholder( $number, $tracked_row );
+                if ( ! $placeholder ) {
+                    $placeholder_failed = true;
+                    if ( ! $already_seen ) {
+                        array_pop( $seen );
+                    }
+                    $lines[] = $number . ' -> no matching order; temporary order could not be created';
+                    continue;
+                }
+                $tracked_row['temporary_order_id'] = $placeholder->get_id();
+                $tracked[ $number ]                  = $tracked_row;
+                $orders = array( $placeholder );
+                $created_placeholder = true;
+            }
         }
         foreach ( $orders as $order ) {
             $explicit_waybill = 1 === count( $notification_waybills )
@@ -3859,6 +4073,24 @@ add_action( 'admin_post_wcfh_dhl_unlink', function () {
     wcfh_dhl_back( is_wp_error( $result ) ? $result->get_error_message() : 'DHL shipping information removed from the order.' );
 } );
 
+function wcfh_dhl_temporary_order_matches_real_order( $temporary, $real_order ) {
+    if (
+        ! $temporary
+        || ! $temporary->get_meta( '_wcfh_temporary_casa_shipment' )
+        || ! $real_order
+        || $real_order->get_meta( '_wcfh_temporary_casa_shipment' )
+    ) {
+        return false;
+    }
+    $po = wcfh_dhl_normalize_po_value( $temporary->get_meta( '_casafan_po_number' ) );
+    $invoice = trim( (string) $temporary->get_meta( '_wcfh_casa_invoice' ) );
+    $matches = wcfh_dhl_real_order_candidates_by_po_invoice( $po, $invoice );
+    if ( 1 === count( $matches ) && $matches[0]->get_id() === $real_order->get_id() ) {
+        return true;
+    }
+    return false;
+}
+
 function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
     if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
         return new WP_Error( 'wcfh_dhl_manual_link', 'Order not found.' );
@@ -3871,7 +4103,62 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
     if ( wcfh_dhl_identifier_key( $tracking ) === wcfh_dhl_identifier_key( $waybill ) ) {
         return new WP_Error( 'wcfh_dhl_manual_link', 'The tracking and waybill numbers must be different.' );
     }
+    $source_order = $order;
+    $temporary_sources = array();
+    if ( $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+        $po = wcfh_dhl_normalize_po_value( $order->get_meta( '_casafan_po_number' ) );
+        $invoice = trim( (string) $order->get_meta( '_wcfh_casa_invoice' ) );
+        $real_matches = wcfh_dhl_real_order_candidates_by_po_invoice( $po, $invoice );
+        if ( 1 === count( $real_matches ) ) {
+            $order = $real_matches[0];
+            $temporary_sources[ $source_order->get_id() ] = $source_order;
+        } elseif ( count( $real_matches ) > 1 ) {
+            return new WP_Error(
+                'wcfh_dhl_manual_ambiguous_match',
+                'The Casafan PO or invoice matches multiple WooCommerce orders. Resolve that mismatch before linking the DHL numbers.'
+            );
+        }
+    }
     $old_tracking = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+    $old_waybill  = trim( (string) $order->get_meta( '_wcfh_dhl_waybill' ) );
+    if (
+        '' !== $old_tracking
+        && wcfh_dhl_identifier_key( $old_tracking ) !== wcfh_dhl_identifier_key( $tracking )
+    ) {
+        $error = new WP_Error(
+            'wcfh_dhl_manual_conflict',
+            sprintf(
+                'WooCommerce order #%s already has DHL tracking %s. No changes were made.',
+                $order->get_order_number(),
+                $old_tracking
+            )
+        );
+        $error->add_data( array(
+            'order_id'     => $order->get_id(),
+            'order_number' => $order->get_order_number(),
+            'order_url'    => $order->get_edit_order_url(),
+        ), 'wcfh_dhl_manual_conflict' );
+        return $error;
+    }
+    if (
+        '' !== $old_waybill
+        && wcfh_dhl_identifier_key( $old_waybill ) !== wcfh_dhl_identifier_key( $waybill )
+    ) {
+        $error = new WP_Error(
+            'wcfh_dhl_manual_conflict',
+            sprintf(
+                'WooCommerce order #%s already has DHL Waybill %s. No changes were made.',
+                $order->get_order_number(),
+                $old_waybill
+            )
+        );
+        $error->add_data( array(
+            'order_id'     => $order->get_id(),
+            'order_number' => $order->get_order_number(),
+            'order_url'    => $order->get_edit_order_url(),
+        ), 'wcfh_dhl_manual_conflict' );
+        return $error;
+    }
     $aliases = array_values( array_unique( array_filter( array_merge(
         wcfh_dhl_identifier_variants( $tracking ),
         wcfh_dhl_identifier_variants( $waybill ),
@@ -3902,6 +4189,10 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
                 if ( $owner_id !== $order->get_id() ) {
                     $conflict = wc_get_order( $owner_id );
                     if ( ! $conflict || is_a( $conflict, 'WC_Order_Refund' ) ) {
+                        continue;
+                    }
+                    if ( wcfh_dhl_temporary_order_matches_real_order( $conflict, $order ) ) {
+                        $temporary_sources[ $conflict->get_id() ] = $conflict;
                         continue;
                     }
                     $error = new WP_Error(
@@ -3942,6 +4233,10 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
             (array) $candidate_order->get_meta( '_wcfh_dhl_aliases' )
         ) ) ) );
         if ( array_intersect( $candidate_ids, $identifier_keys ) ) {
+            if ( wcfh_dhl_temporary_order_matches_real_order( $candidate_order, $order ) ) {
+                $temporary_sources[ $candidate_order->get_id() ] = $candidate_order;
+                continue;
+            }
             $error = new WP_Error(
                 'wcfh_dhl_manual_conflict',
                 sprintf( 'Tracking %s or Waybill %s is already linked to order #%s.', $tracking, $waybill, $candidate_order->get_order_number() )
@@ -3992,10 +4287,40 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill ) {
         $waybill
     ) );
     $order->save();
+    foreach ( $temporary_sources as $temporary_source ) {
+        if ( $temporary_source->get_id() === $order->get_id() ) {
+            continue;
+        }
+        foreach ( array(
+            '_wcfh_dhl_ship_date',
+            '_wcfh_dhl_delivery_date',
+            '_wcfh_dhl_delivered',
+            '_wcfh_dhl_manually_linked',
+            '_wcfh_casa_invoice',
+            '_casafan_po_number',
+        ) as $transfer_key ) {
+            if ( '' !== trim( (string) $order->get_meta( $transfer_key ) ) ) {
+                continue;
+            }
+            $transfer_value = trim( (string) $temporary_source->get_meta( $transfer_key ) );
+            if ( '' !== $transfer_value ) {
+                $order->update_meta_data( $transfer_key, $transfer_value );
+            }
+        }
+        $order->save();
+        $temporary_source->add_order_note( sprintf(
+            'DHL identifiers matched to real WooCommerce order #%s using its Casafan PO or invoice. Tracking %s and Waybill %s were transferred.',
+            $order->get_order_number(),
+            $tracking,
+            $waybill
+        ) );
+        $temporary_source->update_status( 'cancelled', 'NOORDER shipment matched to an existing WooCommerce order.' );
+    }
     return array(
         'order'    => $order,
         'tracking' => $tracking,
         'waybill'  => $waybill,
+        'source_order_id' => $source_order->get_id(),
     );
 }
 
@@ -4051,6 +4376,10 @@ add_action( 'wp_ajax_wcfh_dhl_manual_link', function () {
         ),
         'tracking'           => $result['tracking'],
         'waybill'            => $result['waybill'],
+        'source_order_id'    => $result['source_order_id'],
+        'matched_order_id'   => $result['order']->get_id(),
+        'matched_order_number' => $result['order']->get_order_number(),
+        'matched_order_url'  => $result['order']->get_edit_order_url(),
         'unlink_nonce'       => wp_create_nonce( 'wcfh_dhl_unlink_' . $result['order']->get_id() ),
         'fulfillment_status' => $fulfillment_status,
         'fulfillment_label'  => wcfh_get_fulfillment_statuses()[ $fulfillment_status ] ?? $fulfillment_status,
