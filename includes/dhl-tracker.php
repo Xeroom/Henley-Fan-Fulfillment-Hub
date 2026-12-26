@@ -4379,8 +4379,35 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             wcfh_dhl_identifier_key( $waybill ),
         );
         $source_ids = array_values( array_unique( array_filter( $source_ids ) ) );
-        if ( ! empty( array_diff( $requested_ids, $source_ids ) ) ) {
-            return new WP_Error( 'wcfh_dhl_reassign_mismatch', 'The linked order no longer owns these DHL identifiers. Reload the Hub and try again.' );
+        if ( empty( array_intersect( $requested_ids, $source_ids ) ) ) {
+            return new WP_Error( 'wcfh_dhl_reassign_mismatch', 'The linked order no longer owns either DHL identifier. Reload the Hub and try again.' );
+        }
+        $destination_ids = array_map( 'wcfh_dhl_identifier_key', array_merge(
+            array_filter( array(
+                (string) $order->get_meta( '_wcfh_dhl_tracking' ),
+                (string) $order->get_meta( '_wcfh_dhl_waybill' ),
+                (string) $source_order->get_meta( '_wcfh_dhl_tracking' ),
+                (string) $source_order->get_meta( '_wcfh_dhl_waybill' ),
+            ) ),
+            (array) $order->get_meta( '_wcfh_dhl_aliases' ),
+            (array) $source_order->get_meta( '_wcfh_dhl_aliases' )
+        ) );
+        foreach ( $tracked as $tracked_row_number => $tracked_row ) {
+            $tracked_owner = absint( $tracked_row['linked_order_id'] ?? 0 ) ?: absint( $tracked_row['temporary_order_id'] ?? 0 );
+            if ( ! in_array( $tracked_owner, array( $order->get_id(), $source_order->get_id() ), true ) ) {
+                continue;
+            }
+            $destination_ids = array_merge(
+                $destination_ids,
+                array_map( 'wcfh_dhl_identifier_key', array_merge(
+                    array_filter( array( (string) $tracked_row_number, (string) ( $tracked_row['waybill'] ?? '' ) ) ),
+                    (array) ( $tracked_row['aliases'] ?? array() )
+                ) )
+            );
+        }
+        $combined_ids = array_values( array_unique( array_filter( array_merge( $source_ids, $destination_ids ) ) ) );
+        if ( ! empty( array_diff( $requested_ids, $combined_ids ) ) ) {
+            return new WP_Error( 'wcfh_dhl_reassign_mismatch', 'The linked order and this Hub row do not own the complete tracking/waybill pair. Reload the Hub and try again.' );
         }
         foreach ( array(
             '_wcfh_dhl_ship_date',
