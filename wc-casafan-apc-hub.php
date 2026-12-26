@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.12
+ * Version: 2.47.14
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4346,18 +4346,13 @@ function wcfh_render_dashboard_page() {
                 .wcfh-dhl-manual-flag { display:inline-block; padding:1px 4px; border-radius:8px; background:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:9px; font-weight:600; line-height:1.4; }
                 .wcfh-remove-dhl-btn { opacity:.72; transition:opacity .15s ease; }
                 .wcfh-dhl-number:hover .wcfh-remove-dhl-btn, .wcfh-remove-dhl-btn:hover, .wcfh-remove-dhl-btn:focus-visible { opacity:1; }
-                .wcfh-manual-dhl-link-open { margin:2px 0 4px !important; min-height:24px !important; line-height:1 !important; }
-                .wcfh-manual-dhl-link-open[hidden] { display:none !important; }
                 .wcfh-hub-note { display:block; width:100%; min-height:42px; margin:2px 0 6px; resize:vertical; box-sizing:border-box; font-size:11px !important; }
-                .wcfh-manual-dhl-link { display:none; position:fixed; inset:0; z-index:100001; align-items:center; justify-content:center; padding:16px; background:rgba(0,0,0,.45); }
-                .wcfh-manual-dhl-link.open { display:flex; }
-                .wcfh-manual-dhl-link-dialog { position:relative; display:flex; flex-direction:column; gap:8px; width:min(320px,92vw); box-sizing:border-box; padding:18px; border-radius:6px; background:#fff; box-shadow:0 8px 30px rgba(0,0,0,.3); }
-                .wcfh-manual-dhl-link-dialog h3 { margin:0 20px 2px 0; font-size:15px; }
-                .wcfh-manual-dhl-link-dialog label { font-size:11px; font-weight:600; color:#3c434a; }
-                .wcfh-manual-dhl-link-dialog input { display:block; width:100%; min-height:30px; margin-top:3px; box-sizing:border-box; font-size:12px; }
-                .wcfh-manual-dhl-link-close { position:absolute; top:8px; right:8px; width:24px; height:24px; border:0; background:transparent; color:#50575e; font-size:20px; line-height:1; cursor:pointer; }
-                .wcfh-manual-dhl-link-actions { display:flex; align-items:center; gap:8px; }
-                .wcfh-manual-dhl-link-result { margin-left:auto; font-size:11px; color:#50575e; text-align:right; }
+                .wcfh-manual-dhl-link { display:grid; grid-template-columns:minmax(110px,1fr) minmax(72px,.62fr) auto; align-items:end; gap:4px; margin:4px 0 6px; }
+                .wcfh-manual-dhl-link[hidden] { display:none; }
+                .wcfh-manual-dhl-link label { min-width:0; font-size:10px; font-weight:600; color:#3c434a; }
+                .wcfh-manual-dhl-link input { display:block; width:100%; min-height:26px !important; margin-top:2px; box-sizing:border-box; font-size:11px !important; }
+                .wcfh-manual-dhl-link-actions { display:flex; align-items:flex-end; }
+                .wcfh-manual-dhl-link-result { grid-column:1 / -1; min-height:13px; font-size:10px; color:#50575e; }
                 .wcfh-today-labelled > th, .wcfh-today-labelled > td { background:#fde4e2 !important; }
                 .wcfh-today-labelled.wcfh-today-alt > th, .wcfh-today-labelled.wcfh-today-alt > td { background:#f9cbc8 !important; }
                 .wcfh-today-labelled > th.check-column { box-shadow:inset 4px 0 0 #d93025; }
@@ -4587,7 +4582,7 @@ function wcfh_render_dashboard_page() {
                         <th style="width: 55px;">Label Date</th>
                         <th class="wcfh-sort-header" style="width:35px;" data-sort-key="sortDhlDate"><button type="button" class="wcfh-sort-button">DHL Ship Date<span class="wcfh-sort-indicator">↕</span></button></th>
                         <th class="wcfh-sort-header" style="width:65px;" data-sort-key="sortFulfillment"><button type="button" class="wcfh-sort-button">Fulfillment Status<span class="wcfh-sort-indicator">↕</span></button></th>
-                        <th style="width: 135px;">Details/Actions</th>
+                        <th style="width: 230px;">Details/Actions</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -4931,38 +4926,35 @@ function wcfh_render_dashboard_page() {
                                             <span class="wcfh-dhl-manual-flag" title="Tracking and waybill linked manually">Manual</span>
                                         <?php endif; ?>
                                     </span>
-                                        <button type="button" class="button button-small wcfh-manual-dhl-link-open" aria-haspopup="dialog"<?php echo $dhl_is_linked ? ' hidden' : ''; ?>>Link</button>
-                                        <div class="wcfh-manual-dhl-link" role="dialog" aria-modal="true" aria-label="Link DHL tracking and waybill numbers">
-                                            <div class="wcfh-manual-dhl-link-dialog">
-                                                <button type="button" class="wcfh-manual-dhl-link-close" aria-label="Close">×</button>
-                                                <h3>Link DHL numbers</h3>
-                                                <label>
-                                                    Tracking no. (12–20 digits)
+                                    <div class="wcfh-manual-dhl-link"<?php echo $dhl_is_linked ? ' hidden' : ''; ?>>
+                                        <label>
+                                                    Tracking no.
                                                 <input type="text"
                                                        class="wcfh-manual-dhl-tracking"
-                                                       value="<?php echo esc_attr( $order->get_meta( '_wcfh_dhl_tracking' ) ?: $dhl_tracking ); ?>"
+                                                       value="<?php echo esc_attr( $dhl_tracking ); ?>"
                                                        inputmode="numeric"
-                                                       maxlength="20">
-                                                </label>
-                                                <label>
-                                                    Waybill no. (10 digits)
+                                                       maxlength="20"
+                                                       aria-label="DHL tracking number">
+                                        </label>
+                                        <label>
+                                                    Waybill no.
                                                 <input type="text"
                                                        class="wcfh-manual-dhl-waybill"
                                                        value="<?php echo esc_attr( $dhl_waybill ); ?>"
                                                        inputmode="numeric"
-                                                       maxlength="12">
-                                                </label>
-                                                <div class="wcfh-manual-dhl-link-actions">
-                                                    <button type="button"
-                                                            class="button button-primary button-small wcfh-save-manual-dhl-link"
-                                                            data-order-id="<?php echo esc_attr( $order_id ); ?>"
-                                                            data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_dhl_manual_link_' . $order_id ) ); ?>">
-                                                        Link
-                                                    </button>
-                                                    <span class="wcfh-manual-dhl-link-result" role="status"></span>
-                                                </div>
-                                            </div>
+                                                       maxlength="12"
+                                                       aria-label="DHL waybill number">
+                                        </label>
+                                        <div class="wcfh-manual-dhl-link-actions">
+                                            <button type="button"
+                                                    class="button button-primary button-small wcfh-save-manual-dhl-link"
+                                                    data-order-id="<?php echo esc_attr( $order_id ); ?>"
+                                                    data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_dhl_manual_link_' . $order_id ) ); ?>">
+                                                Link
+                                            </button>
                                         </div>
+                                        <span class="wcfh-manual-dhl-link-result" role="status"></span>
+                                    </div>
                                     <?php $dhl_reassignment_note = (string) $order->get_meta( '_wcfh_dhl_reassignment_note' ); if ( '' !== $dhl_reassignment_note ) : ?>
                                         <span class="wcfh-dhl-reassignment-note" style="display:inline-block; background:#fff6d6; color:#7a5200; border-left:3px solid #e0a800; padding:3px 6px; font-size:11px; margin-bottom:4px;">
                                             ↪ <?php echo esc_html( $dhl_reassignment_note ); ?>
@@ -5635,40 +5627,6 @@ function wcfh_render_dashboard_page() {
         });
 
         document.addEventListener('click', function(e) {
-            const openBtn = e.target.closest('.wcfh-manual-dhl-link-open');
-            const closeBtn = e.target.closest('.wcfh-manual-dhl-link-close');
-            const modal = e.target.closest('.wcfh-manual-dhl-link');
-            if (openBtn) {
-                const linkModal = openBtn.nextElementSibling;
-                if (linkModal && linkModal.classList.contains('wcfh-manual-dhl-link')) {
-                    linkModal.classList.add('open');
-                    const trackingField = linkModal.querySelector('.wcfh-manual-dhl-tracking');
-                    const waybillField = linkModal.querySelector('.wcfh-manual-dhl-waybill');
-                    const input = waybillField && !waybillField.value.trim() ? waybillField : trackingField;
-                    if (input) input.focus();
-                }
-                return;
-            }
-            if (closeBtn || (modal && e.target === modal)) {
-                const linkModal = closeBtn ? closeBtn.closest('.wcfh-manual-dhl-link') : modal;
-                if (linkModal) {
-                    linkModal.classList.remove('open');
-                    const trigger = linkModal.previousElementSibling;
-                    if (trigger && trigger.classList.contains('wcfh-manual-dhl-link-open')) trigger.focus({ preventScroll: true });
-                }
-            }
-        });
-
-        document.addEventListener('keydown', function(e) {
-            if (e.key !== 'Escape') return;
-            document.querySelectorAll('.wcfh-manual-dhl-link.open').forEach(function(modal) {
-                modal.classList.remove('open');
-                const trigger = modal.previousElementSibling;
-                if (trigger && trigger.classList.contains('wcfh-manual-dhl-link-open')) trigger.focus({ preventScroll: true });
-            });
-        });
-
-        document.addEventListener('click', function(e) {
             const btn = e.target.closest('.wcfh-save-manual-dhl-link');
             if (!btn) return;
             const box = btn.closest('.wcfh-manual-dhl-link');
@@ -5836,13 +5794,11 @@ function wcfh_render_dashboard_page() {
                         if (typeof refreshRowAlternation === 'function') refreshRowAlternation();
                         const pending = row.querySelector('.wcfh-order-pending');
                         if (pending) pending.remove();
-                        const targetLinkTrigger = row.querySelector('.wcfh-manual-dhl-link-open');
-                        if (targetLinkTrigger) targetLinkTrigger.hidden = true;
+                        const targetLinkForm = row.querySelector('.wcfh-manual-dhl-link');
+                        if (targetLinkForm) targetLinkForm.hidden = true;
                     }
                     if (box) {
-                        box.classList.remove('open');
-                        const trigger = box.previousElementSibling;
-                        if (trigger && trigger.classList.contains('wcfh-manual-dhl-link-open')) trigger.hidden = true;
+                        box.hidden = true;
                     }
                     if (matchedElsewhere && sourceRow) {
                         const sourceIndex = orderRows.indexOf(sourceRow);
@@ -5908,11 +5864,9 @@ function wcfh_render_dashboard_page() {
                             linkedNumbers.replaceChildren();
                             linkedNumbers.hidden = true;
                         }
-                        const linkTrigger = row.querySelector('.wcfh-manual-dhl-link-open');
                         const linkModal = row.querySelector('.wcfh-manual-dhl-link');
-                        if (linkTrigger) linkTrigger.hidden = false;
                         if (linkModal) {
-                            linkModal.classList.remove('open');
+                            linkModal.hidden = false;
                             const trackingInput = linkModal.querySelector('.wcfh-manual-dhl-tracking');
                             const waybillInput = linkModal.querySelector('.wcfh-manual-dhl-waybill');
                             const resultEl = linkModal.querySelector('.wcfh-manual-dhl-link-result');
