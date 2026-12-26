@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.20
+ * Version: 2.47.23
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4639,6 +4639,7 @@ function wcfh_render_dashboard_page() {
                                     continue;
                                 }
                                 $order_id     = $order->get_id();
+                                $is_virtual_unassigned = (bool) $order->get_meta( '_wcfh_virtual_noorder' );
                                 $display_order_number = wcfh_dhl_display_order_number( $order );
                                 $items_html   = array();
                                 $skus_list    = array();
@@ -4650,7 +4651,11 @@ function wcfh_render_dashboard_page() {
 
                                 $saved_xero = wcfh_get_order_invoice_number( $order );
                                 $sent_po           = wcfh_format_casafan_po( $order->get_meta( '_casafan_po_number' ) );
-                                if ( '' !== $sent_po && $sent_po !== (string) $order->get_meta( '_casafan_po_number' ) ) {
+                                if (
+                                    ! $order->get_meta( '_wcfh_virtual_noorder' )
+                                    && '' !== $sent_po
+                                    && $sent_po !== (string) $order->get_meta( '_casafan_po_number' )
+                                ) {
                                     $order->update_meta_data( '_casafan_po_number', $sent_po );
                                     $order->save();
                                 }
@@ -4785,13 +4790,17 @@ function wcfh_render_dashboard_page() {
                                 data-sort-fulfillment="<?php echo esc_attr( wcfh_get_fulfillment_statuses()[ $fulfillment_status ] ?? $fulfillment_status ); ?>"
                                 data-fulfillment-status="<?php echo esc_attr( $fulfillment_status ); ?>">
                                 <th scope="row" class="check-column">
-                                    <input type="checkbox" name="order_ids[]" value="<?php echo esc_attr( $order_id ); ?>" <?php checked( in_array( (int) $order_id, $selected_ids, true ) ); ?>>
+                                    <input type="checkbox" name="order_ids[]" value="<?php echo esc_attr( $order_id ); ?>" <?php checked( in_array( (int) $order_id, $selected_ids, true ) ); ?><?php disabled( $is_virtual_unassigned ); ?>>
                                 </th>
                                 <td>
-                                    <a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>" target="_blank">
+                                    <?php if ( $is_virtual_unassigned ) : ?>
                                         <strong><?php echo esc_html( $display_order_number ); ?></strong>
-                                    </a>
-                                    <?php if ( $order->get_meta( '_wcfh_temporary_casa_shipment' ) && '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) : ?>
+                                    <?php else : ?>
+                                        <a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>" target="_blank">
+                                            <strong><?php echo esc_html( $display_order_number ); ?></strong>
+                                        </a>
+                                    <?php endif; ?>
+                                    <?php if ( ! $is_virtual_unassigned && $order->get_meta( '_wcfh_temporary_casa_shipment' ) && '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) ) : ?>
                                         <button type="button"
                                                 class="button button-small wcfh-reassign-dhl-btn"
                                                 data-order-id="<?php echo esc_attr( $order_id ); ?>"
@@ -4803,7 +4812,7 @@ function wcfh_render_dashboard_page() {
                                             ↪ Reassign
                                         </button>
                                     <?php endif; ?><br>
-                                    <?php if ( $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) : ?>
+                                    <?php if ( ! $is_virtual_unassigned && $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) : ?>
                                         <button type="button"
                                                 class="button button-small wcfh-archive-order-btn"
                                                 data-order-id="<?php echo esc_attr( $order_id ); ?>"
@@ -7405,22 +7414,53 @@ function wcfh_ajax_save_order_ref() {
     $order = wc_get_order( $order_id );
     $field = isset( $_POST['field'] ) ? sanitize_key( wp_unslash( $_POST['field'] ) ) : '';
     $keys  = array( 'po_number' => '_casafan_po_number', 'xero_invoice' => '_xero_invoice_number', 'hub_note' => '_wcfh_hub_internal_note' );
-    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) || ! isset( $keys[ $field ] ) ) {
+    $virtual_order = ! $order && function_exists( 'wcfh_dhl_virtual_unmatched_order_by_id' )
+        ? wcfh_dhl_virtual_unmatched_order_by_id( $order_id )
+        : null;
+    if ( ( ! $order && ! $virtual_order ) || is_a( $order, 'WC_Order_Refund' ) || ! isset( $keys[ $field ] ) ) {
         wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
     }
     $lock_name = 'wcfh_save_order_ref_' . get_current_blog_id() . '_' . $order_id;
     if ( ! (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock_name ) ) ) {
         wp_send_json_error( array( 'message' => 'The Hub is still saving another change to this order. Try again.' ), 409 );
     }
-    $order = wc_get_order( $order_id );
-    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
-        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
-        wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
-    }
     $value = wp_unslash( isset( $_POST['value'] ) ? (string) $_POST['value'] : '' );
     $revision = isset( $_POST['revision'] ) ? (string) absint( $_POST['revision'] ) : null;
     if ( 'po_number' === $field ) {
         $value = wcfh_format_casafan_po( $value );
+    }
+    if ( $virtual_order ) {
+        $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+        $reference = (string) $virtual_order->get_meta( '_wcfh_temporary_order_reference' );
+        $row_number = '';
+        foreach ( $tracked as $tracking_number => $tracked_row ) {
+            if ( (string) ( $tracked_row['noorder_reference'] ?? '' ) === $reference ) {
+                $row_number = (string) $tracking_number;
+                break;
+            }
+        }
+        if ( '' === $row_number ) {
+            $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+            wp_send_json_error( array( 'message' => 'NOORDER tracking row not found. Reload the Hub.' ), 404 );
+        }
+        $stored_value = 'hub_note' === $field ? wcfh_format_hub_note( $value ) : sanitize_text_field( $value );
+        $tracked_key = 'hub_note' === $field ? 'hub_note' : ( 'po_number' === $field ? 'po' : 'xero_invoice' );
+        $revision_key = 'save_revision_' . $field;
+        $current_revision = (string) ( $tracked[ $row_number ][ $revision_key ] ?? '' );
+        if ( null === $revision || '' === $current_revision || (int) $revision >= (int) $current_revision ) {
+            $tracked[ $row_number ][ $tracked_key ] = $stored_value;
+            if ( null !== $revision ) {
+                $tracked[ $row_number ][ $revision_key ] = $revision;
+            }
+            update_option( 'wcfh_dhl_tracked', $tracked, false );
+        }
+        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+        wp_send_json_success( array( 'value' => $tracked[ $row_number ][ $tracked_key ] ?? $stored_value ) );
+    }
+    $order = wc_get_order( $order_id );
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+        wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
     }
     $revision_key = '_wcfh_save_order_ref_revision_' . $field;
     $current_revision = (string) $order->get_meta( $revision_key );
