@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.10
+ * Version: 2.47.12
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4158,7 +4158,7 @@ function wcfh_render_dashboard_page() {
             return true;
         }
         return 'processing' === $order->get_status()
-            && preg_match( '/^NOORDER\d+$/', trim( (string) $order->get_meta( '_order_number' ) ?: $order->get_order_number() ) );
+            && preg_match( '/^NOORDER\d+$/', trim( (string) wcfh_dhl_display_order_number( $order ) ) );
     } ) );
     if ( $server_search !== '' ) {
         $visible_order_ids = array_fill_keys( array_map( function ( $order ) {
@@ -4340,7 +4340,7 @@ function wcfh_render_dashboard_page() {
                 .wcfh-dhl-linked-numbers[hidden] { display:none; }
                 .wcfh-dhl-number { display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:3px; font-size:11px; line-height:1.4; }
                 .wcfh-dhl-number-tracking { background:#2563eb; color:#fff; }
-                .wcfh-dhl-number-waybill { background:#e8f0fe; color:#174ea6; border:1px solid #a8c7fa; padding-top:1px; padding-bottom:1px; }
+                .wcfh-dhl-number-waybill { background:#fff; color:#174ea6; border:1px solid #a8c7fa; padding-top:1px; padding-bottom:1px; }
                 .wcfh-dhl-number-missing { background:#f6f7f7; color:#646970; border:1px solid #c3c4c7; }
                 .wcfh-dhl-number a { color:inherit; text-decoration:underline; }
                 .wcfh-dhl-manual-flag { display:inline-block; padding:1px 4px; border-radius:8px; background:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:9px; font-weight:600; line-height:1.4; }
@@ -4846,11 +4846,40 @@ function wcfh_render_dashboard_page() {
                                 </td>
                                 <td class="wcfh-status-cell">
                                     <?php
-                                        $dhl_tracking = $dhl_tracking_display;
-                                        $dhl_waybill = (string) $order->get_meta( '_wcfh_dhl_waybill' );
-                                        if ( '' === $dhl_waybill && '' !== $dhl_tracking ) {
-                                            $dhl_resolved = wcfh_dhl_tracked_row_for_identifier( $dhl_tracking );
-                                            $dhl_waybill = (string) ( $dhl_resolved['row']['waybill'] ?? '' );
+                                        $dhl_tracking = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+                                        $dhl_waybill = trim( (string) $order->get_meta( '_wcfh_dhl_waybill' ) );
+                                        $dhl_resolved = '' !== $dhl_tracking ? wcfh_dhl_tracked_row_for_identifier( $dhl_tracking ) : array( 'row' => array() );
+                                        $dhl_waybill_ambiguous = ! empty( $dhl_resolved['row']['waybill_ambiguous'] ) && '' === $dhl_waybill;
+                                        $dhl_number_candidates = array_values( array_unique( array_filter( array_merge(
+                                            array( $dhl_tracking_display, $dhl_tracking, $dhl_waybill, (string) ( $dhl_resolved['number'] ?? '' ) ),
+                                            (array) ( $dhl_resolved['row']['aliases'] ?? array() ),
+                                            array_filter( array( (string) ( $dhl_resolved['row']['waybill'] ?? '' ) ) )
+                                        ) ) ) );
+                                        $dhl_tracking_candidates = array_values( array_filter( $dhl_number_candidates, function ( $candidate ) {
+                                            $candidate = preg_replace( '/[^A-Za-z0-9]/', '', (string) $candidate );
+                                            return ctype_digit( $candidate ) && strlen( $candidate ) >= 12;
+                                        } ) );
+                                        $dhl_waybill_candidates = $dhl_waybill_ambiguous ? array() : array_values( array_filter( $dhl_number_candidates, function ( $candidate ) {
+                                            $candidate = preg_replace( '/[^A-Za-z0-9]/', '', (string) $candidate );
+                                            return ctype_digit( $candidate ) && strlen( $candidate ) >= 8 && strlen( $candidate ) <= 11;
+                                        } ) );
+                                        if ( ! empty( $dhl_tracking_candidates ) ) {
+                                            usort( $dhl_tracking_candidates, function ( $a, $b ) {
+                                                return strlen( (string) $b ) <=> strlen( (string) $a );
+                                            } );
+                                            $dhl_tracking = preg_replace( '/[^A-Za-z0-9]/', '', (string) $dhl_tracking_candidates[0] );
+                                        } else {
+                                            $dhl_tracking = '';
+                                        }
+                                        if ( ! empty( $dhl_waybill_candidates ) ) {
+                                            $preferred_waybill = array_values( array_filter( $dhl_waybill_candidates, function ( $candidate ) use ( $dhl_tracking ) {
+                                                return strlen( preg_replace( '/[^A-Za-z0-9]/', '', (string) $candidate ) ) >= 9
+                                                    && wcfh_dhl_identifier_key( $candidate ) !== wcfh_dhl_identifier_key( $dhl_tracking );
+                                            } ) );
+                                            $selected_waybills = $preferred_waybill ?: $dhl_waybill_candidates;
+                                            $dhl_waybill = preg_replace( '/[^A-Za-z0-9]/', '', (string) reset( $selected_waybills ) );
+                                        } else {
+                                            $dhl_waybill = '';
                                         }
                                         $stored_dhl_tracking = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
                                         $dhl_is_linked       = '' !== $stored_dhl_tracking
@@ -5688,9 +5717,36 @@ function wcfh_render_dashboard_page() {
                         saveError.conflictOrder = result && result.data && result.data.conflict_order ? result.data.conflict_order : null;
                         throw saveError;
                     }
+                    const sourceRow = btn.closest('tr');
+                    const matchedElsewhere = result.data.source_order_id && result.data.matched_order_id && result.data.source_order_id !== result.data.matched_order_id;
+                    let row = sourceRow;
+                    if (matchedElsewhere) {
+                        row = orderRows.find(function(candidate) {
+                            const checkbox = candidate.querySelector('input[name="order_ids[]"]');
+                            return checkbox && parseInt(checkbox.value, 10) === parseInt(result.data.matched_order_id, 10);
+                        }) || null;
+                    }
+                    if (matchedElsewhere && !row) {
+                        if (sourceRow) {
+                            const sourceIndex = orderRows.indexOf(sourceRow);
+                            if (sourceIndex !== -1) orderRows.splice(sourceIndex, 1);
+                            sourceRow.remove();
+                        }
+                        showAjaxNotice(
+                            'success',
+                            'Tracking ' + result.data.tracking + ' and Waybill ' + result.data.waybill +
+                                ' were matched to WooCommerce order #' + result.data.matched_order_number + '.',
+                            'DHL Match: ',
+                            false
+                        );
+                        applyFilters();
+                        window.requestAnimationFrame(function() {
+                            window.scrollTo(saveScrollX, saveScrollY);
+                        });
+                        return;
+                    }
                     if (trackingInput) trackingInput.value = result.data.tracking;
                     if (waybillInput) waybillInput.value = result.data.waybill;
-                    const row = btn.closest('tr');
                     const linkedNumbers = row ? row.querySelector('.wcfh-dhl-linked-numbers') : null;
                     let trackingLink = row ? row.querySelector('.wcfh-dhl-tracking-link') : null;
                     if (!trackingLink && linkedNumbers) {
@@ -5710,7 +5766,7 @@ function wcfh_render_dashboard_page() {
                         const unlinkBtn = document.createElement('button');
                         unlinkBtn.type = 'button';
                         unlinkBtn.className = 'wcfh-remove-dhl-btn';
-                        unlinkBtn.setAttribute('data-order-id', btn.getAttribute('data-order-id'));
+                        unlinkBtn.setAttribute('data-order-id', result.data.matched_order_id || btn.getAttribute('data-order-id'));
                         unlinkBtn.setAttribute('data-tracking', result.data.tracking);
                         unlinkBtn.setAttribute('data-nonce', result.data.unlink_nonce || '');
                         unlinkBtn.title = 'Remove DHL shipping information';
@@ -5747,7 +5803,7 @@ function wcfh_render_dashboard_page() {
                         const unlinkWaybillBtn = document.createElement('button');
                         unlinkWaybillBtn.type = 'button';
                         unlinkWaybillBtn.className = 'wcfh-remove-dhl-btn';
-                        unlinkWaybillBtn.setAttribute('data-order-id', btn.getAttribute('data-order-id'));
+                        unlinkWaybillBtn.setAttribute('data-order-id', result.data.matched_order_id || btn.getAttribute('data-order-id'));
                         unlinkWaybillBtn.setAttribute('data-tracking', result.data.waybill);
                         unlinkWaybillBtn.setAttribute('data-nonce', result.data.unlink_nonce || '');
                         unlinkWaybillBtn.title = 'Remove DHL shipping information';
@@ -5780,11 +5836,18 @@ function wcfh_render_dashboard_page() {
                         if (typeof refreshRowAlternation === 'function') refreshRowAlternation();
                         const pending = row.querySelector('.wcfh-order-pending');
                         if (pending) pending.remove();
+                        const targetLinkTrigger = row.querySelector('.wcfh-manual-dhl-link-open');
+                        if (targetLinkTrigger) targetLinkTrigger.hidden = true;
                     }
                     if (box) {
                         box.classList.remove('open');
                         const trigger = box.previousElementSibling;
                         if (trigger && trigger.classList.contains('wcfh-manual-dhl-link-open')) trigger.hidden = true;
+                    }
+                    if (matchedElsewhere && sourceRow) {
+                        const sourceIndex = orderRows.indexOf(sourceRow);
+                        if (sourceIndex !== -1) orderRows.splice(sourceIndex, 1);
+                        sourceRow.remove();
                     }
                     if (resultEl) {
                         resultEl.textContent = 'Linked ✓';
