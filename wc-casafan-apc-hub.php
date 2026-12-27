@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.23
+ * Version: 2.47.24
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -66,7 +66,7 @@ function wcfh_index_cutoff_ts() {
 add_action( 'admin_init', 'wcfh_index_install' );
 function wcfh_index_install() {
     global $wpdb;
-    if ( get_option( 'wcfh_index_db_version' ) === '1' ) {
+    if ( get_option( 'wcfh_index_db_version' ) === '2' ) {
         return;
     }
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -97,7 +97,7 @@ function wcfh_index_install() {
   KEY xero_invoice (xero_invoice),
   KEY apc_consignment (apc_consignment)
 ) " . $wpdb->get_charset_collate() . ';' );
-    update_option( 'wcfh_index_db_version', '1', false );
+    update_option( 'wcfh_index_db_version', '2', false );
     wcfh_index_start_backfill();
 }
 
@@ -119,6 +119,8 @@ function wcfh_index_row( $order ) {
         $order->get_meta( '_casafan_po_number' ),
         wcfh_get_order_invoice_number( $order ),
         $order->get_meta( '_order_number' ),
+        $order->get_meta( '_wcfh_dhl_tracking' ),
+        $order->get_meta( '_wcfh_dhl_waybill' ),
     );
     foreach ( $order->get_items() as $item ) {
         $parts[] = $item->get_name();
@@ -153,7 +155,7 @@ function wcfh_index_row( $order ) {
 
 function wcfh_index_save_order( $order_id, $order = null ) {
     global $wpdb;
-    if ( get_option( 'wcfh_index_db_version' ) !== '1' ) {
+    if ( get_option( 'wcfh_index_db_version' ) !== '2' ) {
         return;
     }
     if ( ! is_object( $order ) || ! is_callable( array( $order, 'get_items' ) ) ) {
@@ -216,7 +218,7 @@ function wcfh_index_backfill_batch() {
 
 function wcfh_index_ready() {
     $state = get_option( 'wcfh_index_state' );
-    return get_option( 'wcfh_index_db_version' ) === '1' && is_array( $state ) && ! empty( $state['done'] );
+    return get_option( 'wcfh_index_db_version' ) === '2' && is_array( $state ) && ! empty( $state['done'] );
 }
 
 // Orders from the last N months matching every search word, newest first.
@@ -299,7 +301,7 @@ function wcfh_handle_index_rebuild() {
 function wcfh_index_render_status() {
     global $wpdb;
     $state = get_option( 'wcfh_index_state' );
-    $count = get_option( 'wcfh_index_db_version' ) === '1' ? (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . wcfh_index_table() ) : 0;
+    $count = get_option( 'wcfh_index_db_version' ) === '2' ? (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . wcfh_index_table() ) : 0;
     $ready = wcfh_index_ready();
     echo '<h2>Hub index table</h2>';
     echo '<p>Search and the dashboard use this table (' . ( wcfh_index_months() ? 'orders from the last ' . esc_html( wcfh_index_months() ) . ' months' : 'all orders' ) . ') instead of scanning order meta. Status: <strong>' . ( $ready ? 'ready' : 'building (search uses the slower lookups until it finishes)' ) . '</strong>. Orders indexed: ' . esc_html( $count ) . '.</p>';
@@ -1018,6 +1020,8 @@ function wcfh_filter_orders_by_search( $orders, $search ) {
             $order->get_meta( '_casafan_po_number' ),
             wcfh_get_order_invoice_number( $order ),
             $order->get_meta( '_order_number' ),
+            $order->get_meta( '_wcfh_dhl_tracking' ),
+            $order->get_meta( '_wcfh_dhl_waybill' ),
         );
         foreach ( $order->get_items() as $item ) {
             $parts[] = $item->get_name();
@@ -1126,7 +1130,7 @@ function wcfh_find_orders_by_reference_meta( $search ) {
     $compact  = preg_replace( '/[\s\-]+/', '', $search );
     $variants = array_unique( array_filter( array( $search, $compact, wcfh_normalize_waybill( $compact ) ) ) );
     $statuses = array_keys( wc_get_order_statuses() );
-    $keys     = array( '_apc_consignment_number', '_apc_order_id', '_casafan_po_number', '_xero_invoice_number', '_order_number', 'post_content' );
+    $keys     = array( '_apc_consignment_number', '_apc_order_id', '_casafan_po_number', '_xero_invoice_number', '_order_number', '_wcfh_dhl_tracking', '_wcfh_dhl_waybill', 'post_content' );
     $found    = array();
 
     $add = function( $order ) use ( &$found ) {
@@ -4107,14 +4111,18 @@ function wcfh_render_dashboard_page() {
             } ) );
         }
     }
-    if ( $current_view !== 'today_labels' && $server_search === '' ) {
+    if ( $current_view !== 'today_labels' ) {
         $seen_order_ids = array();
         foreach ( $orders as $order ) {
             if ( is_object( $order ) ) {
                 $seen_order_ids[ $order->get_id() ] = true;
             }
         }
-        foreach ( wcfh_dhl_recent_shipment_orders() as $shipment_order ) {
+        $shipment_orders = wcfh_dhl_recent_shipment_orders();
+        if ( $server_search !== '' ) {
+            $shipment_orders = wcfh_filter_orders_by_search( $shipment_orders, $server_search );
+        }
+        foreach ( $shipment_orders as $shipment_order ) {
             if ( ! isset( $seen_order_ids[ $shipment_order->get_id() ] ) ) {
                 array_unshift( $orders, $shipment_order );
                 $seen_order_ids[ $shipment_order->get_id() ] = true;
@@ -4772,7 +4780,7 @@ function wcfh_render_dashboard_page() {
                                     echo ' wcfh-today-labelled' . ( ( $pinned_row_no++ % 2 ) ? ' wcfh-today-alt' : '' );
                                 }
                             ?>"
-                                data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), wcfh_get_order_invoice_number( $order ) ) ) ) ) ); ?>"
+                                data-refs="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_meta( '_apc_consignment_number' ), $order->get_meta( '_apc_order_id' ), $order->get_meta( '_casafan_po_number' ), wcfh_get_order_invoice_number( $order ), $order->get_meta( '_wcfh_dhl_tracking' ), $order->get_meta( '_wcfh_dhl_waybill' ) ) ) ) ) ); ?>"
                                 data-order-number="<?php echo esc_attr( strtolower( (string) $display_order_number ) ); ?>"
                                 data-customer="<?php echo esc_attr( strtolower( (string) $customer_name ) ); ?>"
                                 data-extra="<?php echo esc_attr( strtolower( implode( ' ', array_filter( array( $order->get_formatted_billing_full_name(), $order->get_billing_company(), $order->get_shipping_company(), $order->get_billing_email(), $order->get_billing_phone(), $order->get_billing_postcode(), $order->get_billing_address_1(), $order->get_shipping_address_1() ) ) ) ) ); ?>"
@@ -6084,6 +6092,14 @@ function wcfh_render_dashboard_page() {
                 .then(function(result) {
                     if (!result || !result.success) {
                         throw new Error(result && result.data && result.data.message ? result.data.message : 'The DHL information could not be removed.');
+                    }
+                    if (result.data && result.data.remove_row && row) {
+                        const rowIndex = orderRows.indexOf(row);
+                        if (rowIndex !== -1) orderRows.splice(rowIndex, 1);
+                        row.remove();
+                        showAjaxNotice('success', result.data.message, 'DHL Shipping: ');
+                        applyFilters();
+                        return;
                     }
                     if (row) {
                         const linkedNumbers = row.querySelector('.wcfh-dhl-linked-numbers');
