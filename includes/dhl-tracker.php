@@ -1329,10 +1329,42 @@ function wcfh_dhl_apply_tracked_metadata_to_order( $order, $number, $row, $po = 
         $order->update_meta_data( '_wcfh_dhl_delivered', '1' );
         $changed = true;
     }
+    if ( ! empty( $row['delivered'] ) && function_exists( 'wcfh_advance_fulfillment_status' ) ) {
+        wcfh_advance_fulfillment_status( $order, 'dhl_delivered' );
+        $changed = true;
+    }
     if ( $changed ) {
         $order->save();
     }
     return $changed;
+}
+
+function wcfh_dhl_hydrate_tracked_row_from_order( $row, $order ) {
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        return (array) $row;
+    }
+    $row = (array) $row;
+    foreach ( array(
+        'po'            => '_casafan_po_number',
+        'invoice'       => '_wcfh_casa_invoice',
+        'xero_invoice'  => '_xero_invoice_number',
+        'ship_date'     => '_wcfh_dhl_ship_date',
+        'delivery_date' => '_wcfh_dhl_delivery_date',
+    ) as $row_key => $meta_key ) {
+        if ( ! empty( $row[ $row_key ] ) ) {
+            continue;
+        }
+        $value = 'xero_invoice' === $row_key && function_exists( 'wcfh_get_order_invoice_number' )
+            ? trim( (string) wcfh_get_order_invoice_number( $order ) )
+            : trim( (string) $order->get_meta( $meta_key ) );
+        if ( '' !== $value ) {
+            $row[ $row_key ] = $value;
+        }
+    }
+    if ( empty( $row['delivered'] ) && $order->get_meta( '_wcfh_dhl_delivered' ) ) {
+        $row['delivered'] = true;
+    }
+    return $row;
 }
 
 function wcfh_dhl_sync_tracked_order_metadata( $tracking, $row = null ) {
@@ -4759,7 +4791,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
         if ( '' === $row_number ) {
             return new WP_Error( 'wcfh_dhl_virtual_missing', 'The NOORDER tracking row could not be found. Reload the Hub.' );
         }
-        $virtual_row = (array) $tracked[ $row_number ];
+        $virtual_row = wcfh_dhl_hydrate_tracked_row_from_order( $tracked[ $row_number ], $order );
         $virtual_aliases = array_values( array_unique( array_merge(
             (array) ( $virtual_row['aliases'] ?? array() ),
             wcfh_dhl_identifier_variants( $row_number ),
@@ -4780,7 +4812,10 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                     '' !== $merge_into_tracking
                     && wcfh_dhl_identifier_key( $candidate_number ) === wcfh_dhl_identifier_key( $merge_into_tracking )
                 ) {
-                    $existing_row = (array) $candidate_row;
+                    $candidate_owner_id = absint( $candidate_row['linked_order_id'] ?? 0 )
+                        ?: absint( $candidate_row['temporary_order_id'] ?? 0 );
+                    $candidate_owner = $candidate_owner_id ? wc_get_order( $candidate_owner_id ) : null;
+                    $existing_row = wcfh_dhl_hydrate_tracked_row_from_order( $candidate_row, $candidate_owner );
                     $existing_row['aliases'] = array_values( array_unique( array_merge(
                         (array) ( $existing_row['aliases'] ?? array() ),
                         (array) ( $virtual_row['aliases'] ?? array() ),
@@ -4800,8 +4835,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                     unset( $tracked[ $row_number ] );
                     $tracked[ $candidate_number ] = $existing_row;
                     update_option( 'wcfh_dhl_tracked', $tracked, false );
-                    $existing_owner_id = absint( $existing_row['linked_order_id'] ?? 0 )
-                        ?: absint( $existing_row['temporary_order_id'] ?? 0 );
+                    $existing_owner_id = $candidate_owner_id;
                     $existing_order = $existing_owner_id ? wc_get_order( $existing_owner_id ) : null;
                     $resolved_order = $existing_order && ! is_a( $existing_order, 'WC_Order_Refund' )
                         ? $existing_order
@@ -4891,7 +4925,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             'source_order_id' => $order->get_id(),
             'matched_po' => (string) $order->get_meta( '_casafan_po_number' ),
             'matched_casa_invoice' => (string) $order->get_meta( '_wcfh_casa_invoice' ),
-            'matched_delivery_date' => '',
+            'matched_delivery_date' => (string) ( $virtual_row['delivery_date'] ?? '' ),
             'matched_refs' => strtolower( trim( implode( ' ', array_filter( array(
                 (string) $order->get_meta( '_casafan_po_number' ),
                 function_exists( 'wcfh_get_order_invoice_number' ) ? wcfh_get_order_invoice_number( $order ) : '',
@@ -5106,7 +5140,8 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
     unset( $row['waybill_ambiguous'], $row['waybill_recheck'], $row['unlinked_order_id'], $row['unlinked_aliases'] );
     $metadata_sources = array_merge(
         array_filter( array( $reassign_source, $source_order ) ),
-        array_values( $temporary_sources )
+        array_values( $temporary_sources ),
+        array_filter( array( $order ) )
     );
     foreach ( array(
         'po'            => '_casafan_po_number',
