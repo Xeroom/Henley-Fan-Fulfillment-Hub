@@ -1710,7 +1710,13 @@ function wcfh_dhl_virtual_unmatched_order( $number, $row ) {
     $order->update_meta_data( '_casafan_po_number', (string) ( $row['po'] ?? '' ) );
     $order->update_meta_data( '_xero_invoice_number', (string) ( $row['xero_invoice'] ?? '' ) );
     $order->update_meta_data( '_wcfh_hub_internal_note', (string) ( $row['hub_note'] ?? '' ) );
-    $order->update_meta_data( '_wcfh_fulfillment_status', 'dhl_unmatched' );
+    $order->update_meta_data( '_wcfh_fulfillment_status', ! empty( $row['delivered'] ) ? 'dhl_delivered' : 'dhl_unmatched' );
+    if ( ! empty( $row['delivery_date'] ) ) {
+        $order->update_meta_data( '_wcfh_dhl_delivery_date', (string) $row['delivery_date'] );
+    }
+    if ( ! empty( $row['delivered'] ) ) {
+        $order->update_meta_data( '_wcfh_dhl_delivered', '1' );
+    }
     return $order;
 }
 
@@ -4062,23 +4068,25 @@ function wcfh_dhl_poll_notifications() {
         }
         if ( '' === $date ) {
             $lines[] = $created_placeholder
-                ? $number . ' -> created temporary order #' . $orders[0]->get_order_number() . ' (no delivery date in email)'
+                ? $number . ' -> created ' . wcfh_dhl_display_order_number( $orders[0] ) . ' (no delivery date in email)'
                 : $number . ' (no delivery date in email; matching order already exists)';
             continue;
         }
+        $delivery_date = 'delivered' === $date ? wp_date( 'Y-m-d', $sent ) : $date;
+        $tracked[ $number ]['delivery_date'] = $delivery_date;
+        $tracked[ $number ]['delivered'] = 'delivered' === $date;
         foreach ( $orders as $order ) {
             if ( $order->get_meta( '_wcfh_virtual_noorder' ) ) {
+                $lines[] = $number . ' -> ' . wcfh_dhl_display_order_number( $order ) . ': '
+                    . ( 'delivered' === $date ? 'delivered' : wp_date( 'D jS M', strtotime( $date . ' 12:00:00' ) ) );
                 continue;
             }
-            $delivery_date = 'delivered' === $date ? wp_date( 'Y-m-d', $sent ) : $date;
-            $tracked[ $number ]['delivery_date'] = $delivery_date;
-            $tracked[ $number ]['delivered'] = 'delivered' === $date;
-                $order->update_meta_data( '_wcfh_dhl_delivery_date', $delivery_date );
-                if ( 'delivered' === $date ) {
-                    $order->update_meta_data( '_wcfh_dhl_delivered', '1' );
-                } else {
-                    $order->delete_meta_data( '_wcfh_dhl_delivered' );
-                }
+            $order->update_meta_data( '_wcfh_dhl_delivery_date', $delivery_date );
+            if ( 'delivered' === $date ) {
+                $order->update_meta_data( '_wcfh_dhl_delivered', '1' );
+            } else {
+                $order->delete_meta_data( '_wcfh_dhl_delivered' );
+            }
             $order->save();
             $label = 'delivered' === $date ? 'delivered' : ( wcfh_dhl_delivery_tag( $order )[1] ?? wp_date( 'D jS M', strtotime( $date . ' 12:00:00' ) ) );
             $lines[] = $number . ' -> ' . ( $created_placeholder ? 'created temporary order #' : 'order #' ) . $order->get_order_number() . ': ' . $label;
