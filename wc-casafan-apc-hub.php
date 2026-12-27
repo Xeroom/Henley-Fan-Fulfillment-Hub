@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.29
+ * Version: 2.47.31
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4820,7 +4820,7 @@ function wcfh_render_dashboard_page() {
                                             ↪ Reassign
                                         </button>
                                     <?php endif; ?><br>
-                                    <?php if ( ! $is_virtual_unassigned && $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) : ?>
+                                    <?php if ( $order->get_meta( '_wcfh_temporary_casa_shipment' ) ) : ?>
                                         <button type="button"
                                                 class="button button-small wcfh-archive-order-btn"
                                                 data-order-id="<?php echo esc_attr( $order_id ); ?>"
@@ -6015,6 +6015,7 @@ function wcfh_render_dashboard_page() {
                         if (sourceIndex !== -1) orderRows.splice(sourceIndex, 1);
                         sourceRow.remove();
                     }
+                    restoreDefaultRowOrder();
                     if (resultEl) {
                         resultEl.textContent = 'Linked ✓';
                         resultEl.style.color = '#1e7e34';
@@ -7567,6 +7568,39 @@ function wcfh_ajax_archive_order() {
         wp_send_json_error( array( 'message' => 'Security verification failed. Reload the Hub and try again.' ), 403 );
     }
     $order = wc_get_order( $order_id );
+    if ( ! $order && function_exists( 'wcfh_dhl_virtual_unmatched_order_by_id' ) ) {
+        $virtual_order = wcfh_dhl_virtual_unmatched_order_by_id( $order_id );
+        if ( $virtual_order ) {
+            if ( ! wcfh_dhl_acquire_lock( 5 ) ) {
+                wp_send_json_error( array( 'message' => 'A Casa or DHL email check is already running. Please try again shortly.' ), 409 );
+            }
+            $reference = (string) $virtual_order->get_meta( '_wcfh_temporary_order_reference' );
+            $tracked   = (array) get_option( 'wcfh_dhl_tracked', array() );
+            $removed   = 0;
+            foreach ( $tracked as $number => $row ) {
+                $linked_id   = absint( $row['linked_order_id'] ?? 0 );
+                $temporary_id = absint( $row['temporary_order_id'] ?? 0 );
+                if (
+                    (string) ( $row['noorder_reference'] ?? '' ) === $reference
+                    && ! $linked_id
+                    && ! $temporary_id
+                ) {
+                    unset( $tracked[ $number ] );
+                    $removed++;
+                }
+            }
+            if ( $removed ) {
+                update_option( 'wcfh_dhl_tracked', $tracked, false );
+            }
+            wcfh_dhl_release_lock();
+            if ( ! $removed ) {
+                wp_send_json_error( array( 'message' => 'NOORDER tracking row not found.' ), 404 );
+            }
+            wp_send_json_success( array(
+                'message' => sprintf( '%s archived from the Hub. No WooCommerce order was deleted.', $reference ),
+            ) );
+        }
+    }
     if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
         wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
     }
