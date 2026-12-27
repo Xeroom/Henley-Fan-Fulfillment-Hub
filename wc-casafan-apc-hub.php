@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.28
+ * Version: 2.47.29
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -7629,13 +7629,27 @@ function wcfh_ajax_reassign_dhl_order() {
 
     $source_number  = (string) $source->get_order_number();
     $target_number  = (string) $target->get_order_number();
-    $dhl_ship_date  = (string) $source->get_meta( '_wcfh_dhl_ship_date' );
-    $delivery_date  = (string) $source->get_meta( '_wcfh_dhl_delivery_date' );
-    $dhl_delivered  = (string) $source->get_meta( '_wcfh_dhl_delivered' );
-    $source_waybill = (string) $source->get_meta( '_wcfh_dhl_waybill' );
+    $tracked        = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $tracked_match  = wcfh_dhl_tracked_row_for_identifier( $tracking, $tracked );
+    $tracked_number = (string) ( $tracked_match['number'] ?? '' );
+    $shipment_row   = wcfh_dhl_hydrate_tracked_row_from_order(
+        (array) ( $tracked_match['row'] ?? array() ),
+        $source
+    );
+    $dhl_ship_date  = trim( (string) $source->get_meta( '_wcfh_dhl_ship_date' ) );
+    $delivery_date  = trim( (string) $source->get_meta( '_wcfh_dhl_delivery_date' ) );
+    $dhl_delivered  = trim( (string) $source->get_meta( '_wcfh_dhl_delivered' ) );
+    $source_waybill = trim( (string) $source->get_meta( '_wcfh_dhl_waybill' ) );
+    $dhl_ship_date  = '' !== $dhl_ship_date ? $dhl_ship_date : trim( (string) ( $shipment_row['ship_date'] ?? '' ) );
+    $delivery_date  = '' !== $delivery_date ? $delivery_date : trim( (string) ( $shipment_row['delivery_date'] ?? '' ) );
+    $source_waybill = '' !== $source_waybill ? $source_waybill : trim( (string) ( $shipment_row['waybill'] ?? '' ) );
+    if ( '' === $dhl_delivered && ! empty( $shipment_row['delivered'] ) ) {
+        $dhl_delivered = '1';
+    }
     $dhl_aliases    = array_values( array_unique( array_merge(
         (array) $target->get_meta( '_wcfh_dhl_aliases' ),
         (array) $source->get_meta( '_wcfh_dhl_aliases' ),
+        (array) ( $shipment_row['aliases'] ?? array() ),
         array_filter( array(
             (string) $target->get_meta( '_wcfh_dhl_waybill' ),
             $source_waybill,
@@ -7659,9 +7673,10 @@ function wcfh_ajax_reassign_dhl_order() {
     }
     $target_waybill = trim( (string) $target->get_meta( '_wcfh_dhl_waybill' ) );
     wcfh_dhl_store_order_aliases( $target, $tracking, $dhl_aliases, '' !== $target_waybill ? $target_waybill : $source_waybill );
+    wcfh_dhl_apply_tracked_metadata_to_order( $target, $tracking, $shipment_row );
     $target->update_meta_data( '_wcfh_dhl_reassignment_note', $audit_note );
     $target->add_order_note( $audit_note );
-    wcfh_advance_fulfillment_status( $target, 'dhl_shipped' );
+    wcfh_advance_fulfillment_status( $target, '' !== trim( $dhl_delivered ) ? 'dhl_delivered' : 'dhl_shipped' );
     $target->save();
 
     $source->delete_meta_data( '_wcfh_dhl_tracking' );
@@ -7676,7 +7691,7 @@ function wcfh_ajax_reassign_dhl_order() {
     $source_fulfillment = (string) $source->get_meta( '_wcfh_fulfillment_status' );
     if ( 'dhl_unmatched' === $source_fulfillment ) {
         $source->delete_meta_data( '_wcfh_fulfillment_status' );
-    } elseif ( 'dhl_shipped' === $source_fulfillment ) {
+    } elseif ( in_array( $source_fulfillment, array( 'dhl_shipped', 'dhl_delivered' ), true ) ) {
         $source->update_meta_data( '_wcfh_fulfillment_status', 'shipped' );
     }
     $source->add_order_note( $audit_note );
@@ -7685,15 +7700,22 @@ function wcfh_ajax_reassign_dhl_order() {
         $source->update_status( 'cancelled', 'Temporary DHL shipment row reassigned to an existing WooCommerce order.' );
     }
 
-    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
-    if ( isset( $tracked[ $tracking ] ) && is_array( $tracked[ $tracking ] ) ) {
-        unset( $tracked[ $tracking ]['temporary_order_id'] );
-        $tracked[ $tracking ]['linked_order_id'] = $target->get_id();
-        $tracked[ $tracking ]['aliases'] = array_values( array_unique( array_merge(
-            (array) ( $tracked[ $tracking ]['aliases'] ?? array() ),
+    if ( '' !== $tracked_number && isset( $tracked[ $tracked_number ] ) && is_array( $tracked[ $tracked_number ] ) ) {
+        unset( $tracked[ $tracked_number ]['temporary_order_id'] );
+        $tracked[ $tracked_number ]['linked_order_id'] = $target->get_id();
+        foreach ( array( 'po', 'invoice', 'xero_invoice', 'hub_note', 'ship_date', 'delivery_date' ) as $shipment_key ) {
+            if ( empty( $tracked[ $tracked_number ][ $shipment_key ] ) && ! empty( $shipment_row[ $shipment_key ] ) ) {
+                $tracked[ $tracked_number ][ $shipment_key ] = $shipment_row[ $shipment_key ];
+            }
+        }
+        if ( '' !== trim( $dhl_delivered ) ) {
+            $tracked[ $tracked_number ]['delivered'] = true;
+        }
+        $tracked[ $tracked_number ]['aliases'] = array_values( array_unique( array_merge(
+            (array) ( $tracked[ $tracked_number ]['aliases'] ?? array() ),
             $dhl_aliases
         ) ) );
-        $tracked[ $tracking ]['linked'] = true;
+        $tracked[ $tracked_number ]['linked'] = true;
         update_option( 'wcfh_dhl_tracked', $tracked, false );
     }
     wcfh_dhl_release_lock();
