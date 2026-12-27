@@ -1846,6 +1846,22 @@ function wcfh_dhl_virtual_unmatched_order( $number, $row ) {
     if ( ! preg_match( '/^NOORDER\d+$/', $reference ) ) {
         return null;
     }
+    $identifiers = array_values( array_filter( array_map( function ( $identifier ) {
+        return preg_replace( '/[^A-Za-z0-9]/', '', (string) $identifier );
+    }, array_merge(
+        array( $number, (string) ( $row['waybill'] ?? '' ) ),
+        (array) ( $row['aliases'] ?? array() )
+    ) ) ) );
+    $has_dhl_identifier = (bool) array_filter( $identifiers, function ( $identifier ) {
+        return (
+            ctype_digit( $identifier )
+            && strlen( $identifier ) >= 8
+            && strlen( $identifier ) <= 20
+        ) || preg_match( '/^[A-Z]{2}\d{9}[A-Z]{2}$/i', $identifier );
+    } );
+    if ( ! $has_dhl_identifier ) {
+        return null;
+    }
     if ( ! class_exists( 'WC_Order' ) ) {
         return null;
     }
