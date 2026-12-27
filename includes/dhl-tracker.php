@@ -473,8 +473,6 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true, $know
         $delivery_ts = ! empty( $info['status_time'] ) ? strtotime( (string) $info['status_time'] ) : false;
         if ( false !== $delivery_ts ) {
             $row['delivery_date'] = wp_date( 'Y-m-d', $delivery_ts );
-        } else {
-            unset( $row['delivery_date'] );
         }
     } else {
         unset( $row['delivery_date'] );
@@ -1280,6 +1278,7 @@ function wcfh_dhl_link_orders( $number, $po, $invoice = '', $matched_orders = nu
             );
         }
         wcfh_dhl_store_order_aliases( $order, $number, $order_aliases, $order_waybill );
+        wcfh_dhl_apply_tracked_metadata_to_order( $order, $number, (array) $resolved['row'], $po, $invoice );
         if ( '' === trim( (string) $order->get_meta( '_wcfh_dhl_ship_date' ) ) ) {
             $ship_date = wcfh_dhl_ship_date_for_number( $number );
             if ( '' !== $ship_date ) {
@@ -1291,6 +1290,65 @@ function wcfh_dhl_link_orders( $number, $po, $invoice = '', $matched_orders = nu
         $linked_order_ids[] = $order->get_id();
     }
     return array_values( array_unique( $linked_order_ids ) );
+}
+
+function wcfh_dhl_apply_tracked_metadata_to_order( $order, $number, $row, $po = '', $invoice = '' ) {
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        return false;
+    }
+    $changed = false;
+    $po_value = wcfh_format_casafan_po( (string) ( $row['po'] ?? $po ) ?: $po );
+    if ( '' !== $po_value && '' === trim( (string) $order->get_meta( '_casafan_po_number' ) ) ) {
+        $order->update_meta_data( '_casafan_po_number', $po_value );
+        $changed = true;
+    }
+    $casa_invoice = trim( (string) ( $row['invoice'] ?? $invoice ) ?: $invoice );
+    if ( '' !== $casa_invoice && '' === trim( (string) $order->get_meta( '_wcfh_casa_invoice' ) ) ) {
+        $order->update_meta_data( '_wcfh_casa_invoice', $casa_invoice );
+        $changed = true;
+    }
+    $xero_invoice = trim( (string) ( $row['xero_invoice'] ?? '' ) );
+    if ( '' === $xero_invoice && function_exists( 'wcfh_get_order_invoice_number' ) ) {
+        $xero_invoice = trim( (string) wcfh_get_order_invoice_number( $order ) );
+    }
+    if ( '' !== $xero_invoice && '' === trim( (string) $order->get_meta( '_xero_invoice_number' ) ) ) {
+        $order->update_meta_data( '_xero_invoice_number', $xero_invoice );
+        $changed = true;
+    }
+    foreach ( array(
+        '_wcfh_dhl_ship_date' => 'ship_date',
+        '_wcfh_dhl_delivery_date' => 'delivery_date',
+    ) as $meta_key => $row_key ) {
+        $value = trim( (string) ( $row[ $row_key ] ?? '' ) );
+        if ( '' !== $value && '' === trim( (string) $order->get_meta( $meta_key ) ) ) {
+            $order->update_meta_data( $meta_key, $value );
+            $changed = true;
+        }
+    }
+    if ( ! empty( $row['delivered'] ) && ! $order->get_meta( '_wcfh_dhl_delivered' ) ) {
+        $order->update_meta_data( '_wcfh_dhl_delivered', '1' );
+        $changed = true;
+    }
+    if ( $changed ) {
+        $order->save();
+    }
+    return $changed;
+}
+
+function wcfh_dhl_sync_tracked_order_metadata( $tracking, $row = null ) {
+    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $resolved = wcfh_dhl_tracked_row_for_identifier( $tracking, $tracked );
+    $row = is_array( $row ) ? $row : (array) ( $resolved['row'] ?? array() );
+    $number = (string) ( $resolved['number'] ?? $tracking );
+    if ( '' === $number ) {
+        return false;
+    }
+    $linked_id = absint( $row['linked_order_id'] ?? 0 );
+    if ( ! $linked_id ) {
+        return false;
+    }
+    $order = wc_get_order( $linked_id );
+    return $order ? wcfh_dhl_apply_tracked_metadata_to_order( $order, $number, $row ) : false;
 }
 
 function wcfh_dhl_rematch_temporary_rows( &$tracked ) {
@@ -1338,7 +1396,11 @@ function wcfh_dhl_rematch_temporary_rows( &$tracked ) {
         if ( '' !== $invoice && '' === trim( (string) $target->get_meta( '_wcfh_casa_invoice' ) ) ) {
             $target->update_meta_data( '_wcfh_casa_invoice', $invoice );
         }
-        foreach ( array( '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_delivered', '_wcfh_dhl_manually_linked', '_wcfh_casa_invoice', '_casafan_po_number' ) as $key ) {
+        foreach ( array(
+            '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_delivered',
+            '_wcfh_dhl_manually_linked', '_wcfh_casa_invoice', '_casafan_po_number',
+            '_xero_invoice_number'
+        ) as $key ) {
             if ( '' === trim( (string) $target->get_meta( $key ) ) ) {
                 $value = trim( (string) $placeholder->get_meta( $key ) );
                 if ( '' !== $value ) {
@@ -1529,6 +1591,12 @@ function wcfh_dhl_link_invoice( $po, $invoice ) {
     foreach ( $tracked as &$tracked_row ) {
         if ( wcfh_dhl_normalize_po_value( $tracked_row['po'] ?? '' ) === (string) $po ) {
             $tracked_row['invoice'] = (string) $invoice;
+            if ( ! empty( $tracked_row['linked_order_id'] ) ) {
+                $linked_order = wc_get_order( absint( $tracked_row['linked_order_id'] ) );
+                if ( $linked_order && ! is_a( $linked_order, 'WC_Order_Refund' ) ) {
+                    wcfh_dhl_apply_tracked_metadata_to_order( $linked_order, '', $tracked_row, $po, $invoice );
+                }
+            }
             $tracked_changed = true;
         }
     }
@@ -1775,6 +1843,9 @@ function wcfh_dhl_virtual_unmatched_order( $number, $row ) {
     $order->update_meta_data( '_xero_invoice_number', (string) ( $row['xero_invoice'] ?? '' ) );
     $order->update_meta_data( '_wcfh_hub_internal_note', (string) ( $row['hub_note'] ?? '' ) );
     $order->update_meta_data( '_wcfh_fulfillment_status', ! empty( $row['delivered'] ) ? 'dhl_delivered' : 'dhl_unmatched' );
+    if ( ! empty( $row['ship_date'] ) ) {
+        $order->update_meta_data( '_wcfh_dhl_ship_date', (string) $row['ship_date'] );
+    }
     if ( ! empty( $row['delivery_date'] ) ) {
         $order->update_meta_data( '_wcfh_dhl_delivery_date', (string) $row['delivery_date'] );
     }
@@ -1824,7 +1895,10 @@ function wcfh_dhl_merge_tracked_rows_for_identifiers( &$tracked, $identifiers, $
             $waybill_values[] = (string) $row['waybill'];
         }
         $waybill_ambiguous = $waybill_ambiguous || ! empty( $row['waybill_ambiguous'] );
-        foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered', 'delivery_date' ) as $key ) {
+        foreach ( array(
+            'po', 'invoice', 'xero_invoice', 'hub_note', 'ship_date', 'delivery_date',
+            'added', 'checked', 'status', 'estimated', 'reported', 'delivered', 'source'
+        ) as $key ) {
             if ( empty( $canonical_row[ $key ] ) && ! empty( $row[ $key ] ) ) {
                 $canonical_row[ $key ] = $row[ $key ];
             }
@@ -2128,7 +2202,11 @@ function wcfh_dhl_reconcile_duplicate_temporary_orders( &$tracked, $allow_lookup
             $duplicates = $group_orders;
         }
         foreach ( $duplicates as $duplicate ) {
-            foreach ( array( '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_manually_linked', '_casafan_po_number' ) as $key ) {
+            foreach ( array(
+                '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_delivered',
+                '_wcfh_dhl_manually_linked', '_wcfh_casa_invoice', '_casafan_po_number',
+                '_xero_invoice_number'
+            ) as $key ) {
                 if ( '' === trim( (string) $survivor->get_meta( $key ) ) ) {
                     $value = trim( (string) $duplicate->get_meta( $key ) );
                     if ( '' !== $value ) {
@@ -2625,6 +2703,17 @@ function wcfh_dhl_poll_mailbox() {
     if ( is_wp_error( $list ) ) {
         return $list;
     }
+    $casa_list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( 'in:inbox newer_than:30d (subject:"Proforma Invoice" OR subject:"CasaFan Invoice")' ) );
+    if ( is_wp_error( $casa_list ) ) {
+        return $casa_list;
+    }
+    $casa_recheck_ids = array_values( array_filter( array_map( 'strval', array_column(
+        (array) ( $casa_list['messages'] ?? array() ),
+        'id'
+    ) ) ) );
+    foreach ( (array) ( $casa_list['messages'] ?? array() ) as $casa_item ) {
+        $list['messages'][] = $casa_item;
+    }
     $seen                  = (array) get_option( 'wcfh_dhl_seen_msgs2', array() );
     $waybill_migration_version = '4';
     $stored_migration_version  = (string) get_option( 'wcfh_dhl_waybill_link_migration_done', '' );
@@ -2683,7 +2772,8 @@ function wcfh_dhl_poll_mailbox() {
         $is_seen = in_array( $item['id'], $seen, true );
         $is_migration = in_array( (string) $item['id'], $migration_batch_ids, true );
         $should_retry = in_array( (string) $item['id'], $retry_msg_ids, true );
-        if ( $is_seen && ! $is_migration && ! $should_retry ) {
+        $is_casa_recheck = in_array( (string) $item['id'], $casa_recheck_ids, true );
+        if ( $is_seen && ! $is_migration && ! $should_retry && ! $is_casa_recheck ) {
             continue;
         }
         $msg = wcfh_dhl_gmail_get( '/messages/' . rawurlencode( $item['id'] ) . '?format=full' );
@@ -2705,8 +2795,36 @@ function wcfh_dhl_poll_mailbox() {
         $text    = wcfh_dhl_part_text( $msg['payload'] ?? array() );
         $subject = wcfh_dhl_header( $msg, 'Subject' );
         if ( $is_seen || $is_migration || $should_retry ) {
+            if ( preg_match( '/Proforma\s+Invoice\s+(?:number\s*)?(?:[:#-]\s*)?(\d+)/i', $subject, $seen_pi ) ) {
+                $seen_po = wcfh_dhl_extract_po( $subject . ' ' . $text );
+                if ( '' === $seen_po ) {
+                    $seen_po = wcfh_dhl_extract_po( wcfh_dhl_pdf_texts( $msg ) );
+                }
+                if ( '' !== $seen_po ) {
+                    wcfh_dhl_link_proforma( $seen_po, $seen_pi[1] );
+                }
+            } elseif ( preg_match( '/\bInvoice\s*(?:No\.?|Number)?\s*(?:[:#-]\s*)?(\d+)/i', $subject, $seen_invoice ) ) {
+                $seen_po = wcfh_dhl_extract_po( $subject . ' ' . $text );
+                if ( '' === $seen_po ) {
+                    $seen_po = wcfh_dhl_extract_po( wcfh_dhl_pdf_texts( $msg ) );
+                }
+                if ( '' !== $seen_po ) {
+                    wcfh_dhl_link_invoice( $seen_po, $seen_invoice[1] );
+                }
+            }
             $old_number = wcfh_dhl_extract_number( $text );
             if ( '' !== $old_number ) {
+                $seen_po = wcfh_dhl_extract_po( $subject . ' ' . $text );
+                if ( '' !== $seen_po ) {
+                    $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+                    $resolved = wcfh_dhl_tracked_row_for_identifier( $old_number, $tracked );
+                    $resolved_number = (string) ( $resolved['number'] ?? $old_number );
+                    if ( '' !== $resolved_number && ! empty( $tracked[ $resolved_number ] ) ) {
+                        $tracked[ $resolved_number ]['po'] = wcfh_format_casafan_po( $seen_po );
+                        wcfh_dhl_sync_tracked_order_metadata( $resolved_number, $tracked[ $resolved_number ] );
+                        update_option( 'wcfh_dhl_tracked', $tracked, false );
+                    }
+                }
                 $retryable   = false;
                 $old_waybill = wcfh_dhl_waybill_from_tracking_url( $old_number, wcfh_dhl_part_html( $msg['payload'] ?? array() ), $retryable );
                 if ( '' !== $old_waybill ) {
@@ -2931,6 +3049,7 @@ function wcfh_dhl_run() {
                         '_wcfh_dhl_manually_linked',
                         '_wcfh_casa_invoice',
                         '_casafan_po_number',
+                        '_xero_invoice_number',
                     ) as $transfer_key ) {
                         if ( '' !== trim( (string) $matched_order->get_meta( $transfer_key ) ) ) {
                             continue;
@@ -3672,6 +3791,7 @@ function wcfh_dhl_poll_notifications() {
                         '_wcfh_dhl_manually_linked',
                         '_wcfh_casa_invoice',
                         '_casafan_po_number',
+                        '_xero_invoice_number',
                     ) as $transfer_key ) {
                         if ( '' !== trim( (string) $reference_target->get_meta( $transfer_key ) ) ) {
                             continue;
@@ -3887,7 +4007,10 @@ function wcfh_dhl_poll_notifications() {
                     array( $alias ),
                     (array) ( $old_row['aliases'] ?? array() )
                 ) ) );
-                foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered', 'delivery_date' ) as $copy_key ) {
+                foreach ( array(
+                    'po', 'invoice', 'xero_invoice', 'hub_note', 'ship_date', 'delivery_date',
+                    'added', 'checked', 'status', 'estimated', 'reported', 'delivered'
+                ) as $copy_key ) {
                     if ( empty( $tracked[ $number ][ $copy_key ] ) && ! empty( $old_row[ $copy_key ] ) ) {
                         $tracked[ $number ][ $copy_key ] = $old_row[ $copy_key ];
                     }
@@ -3917,7 +4040,11 @@ function wcfh_dhl_poll_notifications() {
                 }
             }
             foreach ( $temporary_candidates as $duplicate ) {
-                foreach ( array( '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_manually_linked', '_casafan_po_number' ) as $transfer_key ) {
+                foreach ( array(
+                    '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_delivered',
+                    '_wcfh_dhl_manually_linked', '_wcfh_casa_invoice', '_casafan_po_number',
+                    '_xero_invoice_number'
+                ) as $transfer_key ) {
                     if ( '' === trim( (string) $survivor->get_meta( $transfer_key ) ) ) {
                         $value = trim( (string) $duplicate->get_meta( $transfer_key ) );
                         if ( '' !== $value ) {
@@ -3990,7 +4117,11 @@ function wcfh_dhl_poll_notifications() {
                         array_filter( array( trim( (string) $duplicate->get_meta( '_wcfh_dhl_waybill' ) ) ) ),
                         (array) $duplicate->get_meta( '_wcfh_dhl_aliases' )
                     ) ) );
-                    foreach ( array( '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_manually_linked', '_casafan_po_number' ) as $transfer_key ) {
+                    foreach ( array(
+                        '_wcfh_dhl_ship_date', '_wcfh_dhl_delivery_date', '_wcfh_dhl_delivered',
+                        '_wcfh_dhl_manually_linked', '_wcfh_casa_invoice', '_casafan_po_number',
+                        '_xero_invoice_number'
+                    ) as $transfer_key ) {
                         if ( '' === trim( (string) $canonical_order->get_meta( $transfer_key ) ) ) {
                             $value = trim( (string) $duplicate->get_meta( $transfer_key ) );
                             if ( '' !== $value ) {
@@ -4034,7 +4165,10 @@ function wcfh_dhl_poll_notifications() {
                         continue;
                     }
                     $alias_row = $tracked[ $alias ];
-                    foreach ( array( 'po', 'ship_date', 'added', 'checked', 'status', 'estimated', 'reported', 'delivered', 'delivery_date' ) as $copy_key ) {
+                    foreach ( array(
+                        'po', 'invoice', 'xero_invoice', 'hub_note', 'ship_date', 'delivery_date',
+                        'added', 'checked', 'status', 'estimated', 'reported', 'delivered'
+                    ) as $copy_key ) {
                         if ( empty( $tracked[ $number ][ $copy_key ] ) && ! empty( $alias_row[ $copy_key ] ) ) {
                             $tracked[ $number ][ $copy_key ] = $alias_row[ $copy_key ];
                         }
@@ -4652,7 +4786,9 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                         (array) ( $virtual_row['aliases'] ?? array() ),
                         array( $row_number, $tracking, $waybill, (string) ( $virtual_row['waybill'] ?? '' ) )
                     ) ) );
-                    $existing_row['waybill'] = (string) ( $existing_row['waybill'] ?? $waybill );
+                    $existing_row['waybill'] = ! empty( $existing_row['waybill'] )
+                        ? (string) $existing_row['waybill']
+                        : (string) $waybill;
                     foreach ( array(
                         'po', 'invoice', 'xero_invoice', 'hub_note', 'ship_date', 'delivery_date',
                         'delivered', 'added', 'checked', 'status', 'estimated', 'reported', 'source'
@@ -4672,6 +4808,15 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                         : wcfh_dhl_virtual_unmatched_order( $candidate_number, $existing_row );
                     if ( ! $resolved_order ) {
                         return new WP_Error( 'wcfh_dhl_merge_result', 'The existing tracking row was merged, but its Hub row could not be reconstructed. Reload the Hub.' );
+                    }
+                    if ( $existing_order && ! $existing_order->get_meta( '_wcfh_virtual_noorder' ) ) {
+                        wcfh_dhl_apply_tracked_metadata_to_order(
+                            $existing_order,
+                            $candidate_number,
+                            $existing_row,
+                            (string) ( $existing_row['po'] ?? '' ),
+                            (string) ( $existing_row['invoice'] ?? '' )
+                        );
                     }
                     return array(
                         'order' => $resolved_order,
@@ -4959,6 +5104,38 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
     $row = wcfh_dhl_merge_tracked_rows_for_identifiers( $tracked, $aliases, $tracking );
     $row['waybill'] = $waybill;
     unset( $row['waybill_ambiguous'], $row['waybill_recheck'], $row['unlinked_order_id'], $row['unlinked_aliases'] );
+    $metadata_sources = array_merge(
+        array_filter( array( $reassign_source, $source_order ) ),
+        array_values( $temporary_sources )
+    );
+    foreach ( array(
+        'po'            => '_casafan_po_number',
+        'invoice'       => '_wcfh_casa_invoice',
+        'xero_invoice'  => '_xero_invoice_number',
+        'ship_date'     => '_wcfh_dhl_ship_date',
+        'delivery_date' => '_wcfh_dhl_delivery_date',
+    ) as $row_key => $meta_key ) {
+        if ( ! empty( $row[ $row_key ] ) ) {
+            continue;
+        }
+        foreach ( $metadata_sources as $metadata_source ) {
+            $meta_value = 'xero_invoice' === $row_key && function_exists( 'wcfh_get_order_invoice_number' )
+                ? trim( (string) wcfh_get_order_invoice_number( $metadata_source ) )
+                : trim( (string) $metadata_source->get_meta( $meta_key ) );
+            if ( '' !== $meta_value ) {
+                $row[ $row_key ] = $meta_value;
+                break;
+            }
+        }
+    }
+    if ( empty( $row['delivered'] ) ) {
+        foreach ( $metadata_sources as $metadata_source ) {
+            if ( $metadata_source->get_meta( '_wcfh_dhl_delivered' ) ) {
+                $row['delivered'] = true;
+                break;
+            }
+        }
+    }
     $row['aliases'] = array_values( array_filter( array_unique( array_merge(
         (array) ( $row['aliases'] ?? array() ),
         $aliases
@@ -5053,6 +5230,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             '_wcfh_dhl_manually_linked',
             '_wcfh_casa_invoice',
             '_casafan_po_number',
+            '_xero_invoice_number',
         ) as $meta_key ) {
             $reassign_metadata[ $meta_key ] = (string) $reassign_source->get_meta( $meta_key );
         }
@@ -5092,6 +5270,13 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
         $order->update_meta_data( '_wcfh_temporary_dhl_tracking', $tracking );
     }
     wcfh_dhl_store_order_aliases( $order, $tracking, array_merge( $row['aliases'], array( $waybill ) ), $waybill );
+    wcfh_dhl_apply_tracked_metadata_to_order(
+        $order,
+        $tracking,
+        $row,
+        (string) ( $row['po'] ?? '' ),
+        (string) ( $row['invoice'] ?? '' )
+    );
     foreach ( $reassign_metadata as $meta_key => $meta_value ) {
         if ( '' !== $meta_value && '' === trim( (string) $order->get_meta( $meta_key ) ) ) {
             $order->update_meta_data( $meta_key, $meta_value );
@@ -5125,6 +5310,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             '_wcfh_dhl_manually_linked',
             '_wcfh_casa_invoice',
             '_casafan_po_number',
+            '_xero_invoice_number',
         ) as $transfer_key ) {
             if ( '' !== trim( (string) $order->get_meta( $transfer_key ) ) ) {
                 continue;
