@@ -1653,8 +1653,28 @@ function wcfh_dhl_unmatched_placeholder( $number, $row ) {
 }
 
 function wcfh_dhl_virtual_unmatched_order_id( $reference ) {
-    $digits = preg_match( '/^NOORDER(\d+)$/', (string) $reference, $match ) ? (int) $match[1] : crc32( (string) $reference );
-    return 2000000000 + max( 1, $digits % 100000000 );
+    global $wpdb;
+    $reference = (string) $reference;
+    $lock_name = 'wcfh_virtual_order_id_' . get_current_blog_id();
+    if ( ! (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock_name ) ) ) {
+        return 0;
+    }
+    $map = (array) get_option( 'wcfh_dhl_virtual_order_ids', array() );
+    if ( ! empty( $map[ $reference ] ) ) {
+        $id = (int) $map[ $reference ];
+        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+        return $id;
+    }
+    $candidate = max( 2000000001, (int) get_option( 'wcfh_dhl_virtual_order_id_next', 2000000001 ) );
+    $used_ids = array_map( 'intval', array_values( $map ) );
+    while ( in_array( $candidate, $used_ids, true ) || wc_get_order( $candidate ) ) {
+        $candidate++;
+    }
+    $map[ $reference ] = $candidate;
+    update_option( 'wcfh_dhl_virtual_order_ids', $map, false );
+    update_option( 'wcfh_dhl_virtual_order_id_next', $candidate + 1, false );
+    $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+    return $candidate;
 }
 
 function wcfh_dhl_virtual_unmatched_order( $number, $row ) {
@@ -1666,7 +1686,11 @@ function wcfh_dhl_virtual_unmatched_order( $number, $row ) {
         return null;
     }
     $order = new WC_Order();
-    $order->set_id( wcfh_dhl_virtual_unmatched_order_id( $reference ) );
+    $virtual_id = wcfh_dhl_virtual_unmatched_order_id( $reference );
+    if ( $virtual_id <= 0 ) {
+        return null;
+    }
+    $order->set_id( $virtual_id );
     $order->set_status( 'processing' );
     $order->set_date_created( wc_string_to_datetime( gmdate( 'Y-m-d H:i:s', (int) ( $row['added'] ?? time() ) ) ) );
     $order->set_billing_first_name( 'No matching' );
@@ -1696,8 +1720,19 @@ function wcfh_dhl_virtual_unmatched_order_by_id( $order_id ) {
         if (
             '' !== $reference
             && wcfh_dhl_virtual_unmatched_order_id( $reference ) === (int) $order_id
-            && empty( $row['linked_order_id'] )
         ) {
+            $linked_id = absint( $row['linked_order_id'] ?? 0 );
+            if ( $linked_id ) {
+                $linked_owner = wc_get_order( $linked_id );
+                if (
+                    $linked_owner
+                    && ! is_a( $linked_owner, 'WC_Order_Refund' )
+                    && ! $linked_owner->get_meta( '_wcfh_temporary_casa_shipment' )
+                    && ! in_array( $linked_owner->get_status(), array( 'trash', 'cancelled' ), true )
+                ) {
+                    continue;
+                }
+            }
             return wcfh_dhl_virtual_unmatched_order( (string) $number, (array) $row );
         }
     }
@@ -2377,6 +2412,38 @@ function wcfh_dhl_recent_shipment_orders() {
             $orders[] = $survivor;
             $seen[ $survivor->get_id() ] = true;
         }
+    }
+    foreach ( (array) $tracked as $tracking => $row ) {
+        if ( empty( $row['noorder_reference'] ) ) {
+            continue;
+        }
+        $live_real_owner = false;
+        $live_temporary_owner = false;
+        $linked_id = absint( $row['linked_order_id'] ?? 0 );
+        if ( $linked_id ) {
+            $linked_owner = wc_get_order( $linked_id );
+            $live_real_owner = $linked_owner
+                && ! is_a( $linked_owner, 'WC_Order_Refund' )
+                && ! $linked_owner->get_meta( '_wcfh_temporary_casa_shipment' )
+                && ! in_array( $linked_owner->get_status(), array( 'trash', 'cancelled' ), true );
+        }
+        $temporary_id = absint( $row['temporary_order_id'] ?? 0 );
+        if ( $temporary_id ) {
+            $temporary_owner = wc_get_order( $temporary_id );
+            $live_temporary_owner = $temporary_owner
+                && ! is_a( $temporary_owner, 'WC_Order_Refund' )
+                && $temporary_owner->get_meta( '_wcfh_temporary_casa_shipment' )
+                && ! in_array( $temporary_owner->get_status(), array( 'trash', 'cancelled' ), true );
+        }
+        if ( $live_real_owner || $live_temporary_owner ) {
+            continue;
+        }
+        $virtual = wcfh_dhl_virtual_unmatched_order( (string) $tracking, (array) $row );
+        if ( ! $virtual || isset( $seen[ $virtual->get_id() ] ) ) {
+            continue;
+        }
+        $orders[] = $virtual;
+        $seen[ $virtual->get_id() ] = true;
     }
     return $orders;
 }
@@ -5046,7 +5113,35 @@ add_action( 'wp_ajax_wcfh_dhl_unlink_ajax', function () {
     }
     $unlink_order = wc_get_order( $order_id );
     if ( ! $unlink_order ) {
-        wp_send_json_error( array( 'message' => 'This NOORDER reference has no WooCommerce order to unlink. Clear the virtual tracking from Hub reset instead.' ), 409 );
+        $virtual_order = wcfh_dhl_virtual_unmatched_order_by_id( $order_id );
+        if ( ! $virtual_order ) {
+            wcfh_dhl_release_lock();
+            wp_send_json_error( array( 'message' => 'Order not found.' ), 404 );
+        }
+        $reference = (string) $virtual_order->get_meta( '_wcfh_temporary_order_reference' );
+        $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
+        $removed = 0;
+        foreach ( $tracked as $number => $row ) {
+            if ( (string) ( $row['noorder_reference'] ?? '' ) !== $reference ) {
+                continue;
+            }
+            unset( $tracked[ $number ] );
+            $removed++;
+        }
+        if ( ! $removed ) {
+            wcfh_dhl_release_lock();
+            wp_send_json_error( array( 'message' => 'NOORDER tracking row not found.' ), 404 );
+        }
+        update_option( 'wcfh_dhl_tracked', $tracked, false );
+        wcfh_dhl_release_lock();
+        wp_send_json_success( array(
+            'message'            => sprintf( 'NOORDER %s tracking information removed from the Hub.', $reference ),
+            'fulfillment_status' => 'unprocessed',
+            'fulfillment_label'  => 'Unprocessed',
+            'fulfillment_flag'   => wcfh_get_fulfillment_flag_html( 'unprocessed' ),
+            'row_class'          => '',
+            'remove_row'         => true,
+        ) );
     }
     $result = wcfh_dhl_unlink_order_shipping( $unlink_order );
     wcfh_dhl_release_lock();
