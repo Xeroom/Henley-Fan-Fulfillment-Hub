@@ -1159,7 +1159,7 @@ function wcfh_dhl_find_orders_by_po_invoice( $po, $invoice = '' ) {
 }
 
 // Puts the DHL number on the order(s) holding this Casa PO and moves them to "DHL shipped". Returns orders updated.
-function wcfh_dhl_link_orders( $number, $po, $invoice = '', $matched_orders = null, $known_waybill = '' ) {
+function wcfh_dhl_link_orders( $number, $po, $invoice = '', $matched_orders = null, $known_waybill = '', &$rejections = null ) {
     $tracked = (array) get_option( 'wcfh_dhl_tracked', array() );
     $resolved = wcfh_dhl_tracked_row_for_identifier( $number, $tracked );
     $aliases = (array) ( $resolved['row']['aliases'] ?? array() );
@@ -1179,26 +1179,86 @@ function wcfh_dhl_link_orders( $number, $po, $invoice = '', $matched_orders = nu
         $existing_tracking = preg_match( '/^\d{12,20}$/', $stored_tracking ) ? $stored_tracking : '';
         $existing_waybill  = trim( (string) $order->get_meta( '_wcfh_dhl_waybill' ) );
         $misclassified_waybill = preg_match( '/^\d{8,11}$/', $stored_tracking ) ? $stored_tracking : '';
+        $tracked_alias_keys = array_map( 'wcfh_dhl_identifier_key', array_merge(
+            (array) ( $resolved['row']['aliases'] ?? array() ),
+            array_filter( array(
+                (string) ( $resolved['number'] ?? '' ),
+                (string) ( $resolved['row']['waybill'] ?? '' ),
+                $waybill
+            ) )
+        ) );
+        $existing_alias_keys = array_map( 'wcfh_dhl_identifier_key', array_merge(
+            (array) $order->get_meta( '_wcfh_dhl_aliases' ),
+            array_filter( array( $existing_tracking, $existing_waybill, $misclassified_waybill ) )
+        ) );
         if ( '' === $existing_waybill && '' !== $misclassified_waybill ) {
             $existing_waybill = $misclassified_waybill;
         } elseif (
             '' !== $misclassified_waybill
+            && ! in_array( wcfh_dhl_identifier_key( $misclassified_waybill ), array_map(
+                'wcfh_dhl_identifier_key',
+                wcfh_dhl_identifier_variants( $number )
+            ), true )
+            && ! in_array( wcfh_dhl_identifier_key( $misclassified_waybill ), $tracked_alias_keys, true )
+            && ! in_array( wcfh_dhl_identifier_key( $misclassified_waybill ), $existing_alias_keys, true )
             && wcfh_dhl_identifier_key( $existing_waybill ) !== wcfh_dhl_identifier_key( $misclassified_waybill )
         ) {
+            if ( is_array( $rejections ) ) {
+                $rejections[] = sprintf(
+                    'order #%s stores short tracking %s that conflicts with existing Waybill %s',
+                    $order->get_order_number(),
+                    $misclassified_waybill,
+                    $existing_waybill
+                );
+            }
             continue;
         }
         if (
             '' !== $existing_tracking
             && wcfh_dhl_identifier_key( $existing_tracking ) !== wcfh_dhl_identifier_key( $number )
         ) {
-            continue;
+            if (
+                ! in_array( wcfh_dhl_identifier_key( $existing_tracking ), $tracked_alias_keys, true )
+                && ! in_array( wcfh_dhl_identifier_key( $number ), $existing_alias_keys, true )
+            ) {
+                if ( is_array( $rejections ) ) {
+                    $rejections[] = sprintf(
+                        'order #%s has existing tracking %s, not %s',
+                        $order->get_order_number(),
+                        $existing_tracking,
+                        $number
+                    );
+                }
+                continue;
+            }
         }
         if (
             '' !== $existing_waybill
             && '' !== $waybill
             && wcfh_dhl_identifier_key( $existing_waybill ) !== wcfh_dhl_identifier_key( $waybill )
         ) {
-            continue;
+            $known_alias_keys = array_map( 'wcfh_dhl_identifier_key', array_merge(
+                (array) $resolved['row']['aliases'] ?? array(),
+                array_filter( array( (string) ( $resolved['row']['waybill'] ?? '' ) ) )
+            ) );
+            $existing_alias_keys = array_map( 'wcfh_dhl_identifier_key', array_merge(
+                (array) $order->get_meta( '_wcfh_dhl_aliases' ),
+                array_filter( array( $existing_waybill, $misclassified_waybill ) )
+            ) );
+            if (
+                ! in_array( wcfh_dhl_identifier_key( $existing_waybill ), $known_alias_keys, true )
+                && ! in_array( wcfh_dhl_identifier_key( $waybill ), $existing_alias_keys, true )
+            ) {
+                if ( is_array( $rejections ) ) {
+                    $rejections[] = sprintf(
+                        'order #%s has existing Waybill %s, not %s',
+                        $order->get_order_number(),
+                        $existing_waybill,
+                        $waybill
+                    );
+                }
+                continue;
+            }
         }
         $order_aliases = array_values( array_unique( array_merge(
             (array) $order->get_meta( '_wcfh_dhl_aliases' ),
@@ -1268,7 +1328,11 @@ function wcfh_dhl_rematch_temporary_rows( &$tracked ) {
         if ( '' === $waybill ) {
             $waybill = trim( (string) ( $row['waybill'] ?? '' ) );
         }
-        if ( ! wcfh_dhl_link_orders( $tracking, $po, $invoice, $matches, $waybill ) ) {
+        $link_rejections = array();
+        if ( ! wcfh_dhl_link_orders( $tracking, $po, $invoice, $matches, $waybill, $link_rejections ) ) {
+            if ( ! empty( $link_rejections ) ) {
+                wcfh_dhl_log_history( 'DHL rematch rejected', implode( '; ', $link_rejections ) );
+            }
             continue;
         }
         if ( '' !== $invoice && '' === trim( (string) $target->get_meta( '_wcfh_casa_invoice' ) ) ) {
@@ -2836,8 +2900,9 @@ function wcfh_dhl_run() {
         }
         $matched_orders = 1 === count( $real_candidates ) ? $real_candidates : array();
         $known_waybill = $placeholder ? trim( (string) $placeholder->get_meta( '_wcfh_dhl_waybill' ) ) : trim( (string) ( $row['waybill'] ?? '' ) );
+        $link_rejections = array();
         $linked_order_ids = ! empty( $matched_orders )
-            ? wcfh_dhl_link_orders( (string) $number, $po, $invoice, $matched_orders, $known_waybill )
+            ? wcfh_dhl_link_orders( (string) $number, $po, $invoice, $matched_orders, $known_waybill, $link_rejections )
             : array();
         if ( ! empty( $linked_order_ids ) ) {
             if ( '' !== $invoice ) {
@@ -2892,7 +2957,9 @@ function wcfh_dhl_run() {
                 }
             }
         } elseif ( 1 === count( $real_candidates ) ) {
-            $details[] = $number . ' -> matched WooCommerce order could not accept the DHL identifiers; no NOORDER row created';
+            $details[] = $number . ' -> matched WooCommerce order could not accept the DHL identifiers: '
+                . ( $link_rejections ? implode( '; ', $link_rejections ) : 'unknown metadata conflict' )
+                . '; no NOORDER row created';
             $unmatched[] = '' !== $po ? $po : 'invoice ' . $invoice;
             continue;
         } elseif ( 'gmail' === ( $row['source'] ?? '' ) || $placeholder ) {
@@ -3584,15 +3651,19 @@ function wcfh_dhl_poll_notifications() {
             }
             if ( 1 === count( $reference_candidates ) ) {
                 $reference_target = $reference_candidates[0];
+                $link_rejections = array();
                 $linked_ids = wcfh_dhl_link_orders(
                     (string) $number,
                     $match_po,
                     $match_invoice,
                     $reference_candidates,
-                    (string) ( $tracked_match['waybill'] ?? $identifier_temporary->get_meta( '_wcfh_dhl_waybill' ) )
+                    (string) ( $tracked_match['waybill'] ?? $identifier_temporary->get_meta( '_wcfh_dhl_waybill' ) ),
+                    $link_rejections
                 );
                 if ( 1 !== count( $linked_ids ) ) {
-                    $lines[] = implode( ', ', $notification_numbers ) . ' -> matched WooCommerce order could not accept the DHL identifiers; NOORDER retained';
+                    $lines[] = implode( ', ', $notification_numbers ) . ' -> matched WooCommerce order could not accept the DHL identifiers: '
+                        . ( $link_rejections ? implode( '; ', $link_rejections ) : 'unknown metadata conflict' )
+                        . '; NOORDER retained';
                 } else {
                     foreach ( array(
                         '_wcfh_dhl_ship_date',
@@ -4011,15 +4082,19 @@ function wcfh_dhl_poll_notifications() {
                 continue;
             }
             if ( 1 === count( $real_candidates ) ) {
+                $link_rejections = array();
                 $linked_ids = wcfh_dhl_link_orders(
                     (string) $number,
                     $po,
                     $invoice,
                     $real_candidates,
-                    (string) ( $tracked_row['waybill'] ?? '' )
+                    (string) ( $tracked_row['waybill'] ?? '' ),
+                    $link_rejections
                 );
                 if ( 1 !== count( $linked_ids ) ) {
-                    $lines[] = $number . ' -> matched WooCommerce order could not accept the DHL identifiers; no NOORDER row created';
+                    $lines[] = $number . ' -> matched WooCommerce order could not accept the DHL identifiers: '
+                        . ( $link_rejections ? implode( '; ', $link_rejections ) : 'unknown metadata conflict' )
+                        . '; no NOORDER row created';
                     continue;
                 }
                 $matched_order = $real_candidates[0];
