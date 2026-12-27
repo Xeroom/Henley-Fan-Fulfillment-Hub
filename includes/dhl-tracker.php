@@ -4578,7 +4578,7 @@ function wcfh_dhl_temporary_order_matches_real_order( $temporary, $real_order ) 
     return false;
 }
 
-function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from_order_id = 0 ) {
+function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from_order_id = 0, $merge_into_tracking = '' ) {
     if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
         return new WP_Error( 'wcfh_dhl_manual_link', 'Order not found.' );
     }
@@ -4590,6 +4590,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
     if ( wcfh_dhl_identifier_key( $tracking ) === wcfh_dhl_identifier_key( $waybill ) ) {
         return new WP_Error( 'wcfh_dhl_manual_link', 'The tracking and waybill numbers must be different.' );
     }
+    $merge_into_tracking = preg_replace( '/[^A-Za-z0-9]/', '', (string) $merge_into_tracking );
     $source_order = $order;
     $temporary_sources = array();
     $reassign_metadata = array();
@@ -4641,7 +4642,87 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                 (array) ( $candidate_row['aliases'] ?? array() )
             ) );
             if ( array_intersect( $candidate_ids, array_map( 'wcfh_dhl_identifier_key', $virtual_aliases ) ) ) {
-                return new WP_Error( 'wcfh_dhl_manual_conflict', 'These DHL identifiers already belong to another tracking row.' );
+                if (
+                    '' !== $merge_into_tracking
+                    && wcfh_dhl_identifier_key( $candidate_number ) === wcfh_dhl_identifier_key( $merge_into_tracking )
+                ) {
+                    $existing_row = (array) $candidate_row;
+                    $existing_row['aliases'] = array_values( array_unique( array_merge(
+                        (array) ( $existing_row['aliases'] ?? array() ),
+                        (array) ( $virtual_row['aliases'] ?? array() ),
+                        array( $row_number, $tracking, $waybill, (string) ( $virtual_row['waybill'] ?? '' ) )
+                    ) ) );
+                    $existing_row['waybill'] = (string) ( $existing_row['waybill'] ?? $waybill );
+                    foreach ( array(
+                        'po', 'invoice', 'xero_invoice', 'hub_note', 'ship_date', 'delivery_date',
+                        'delivered', 'added', 'checked', 'status', 'estimated', 'reported', 'source'
+                    ) as $copy_key ) {
+                        if ( empty( $existing_row[ $copy_key ] ) && ! empty( $virtual_row[ $copy_key ] ) ) {
+                            $existing_row[ $copy_key ] = $virtual_row[ $copy_key ];
+                        }
+                    }
+                    unset( $tracked[ $row_number ] );
+                    $tracked[ $candidate_number ] = $existing_row;
+                    update_option( 'wcfh_dhl_tracked', $tracked, false );
+                    $existing_owner_id = absint( $existing_row['linked_order_id'] ?? 0 )
+                        ?: absint( $existing_row['temporary_order_id'] ?? 0 );
+                    $existing_order = $existing_owner_id ? wc_get_order( $existing_owner_id ) : null;
+                    $resolved_order = $existing_order && ! is_a( $existing_order, 'WC_Order_Refund' )
+                        ? $existing_order
+                        : wcfh_dhl_virtual_unmatched_order( $candidate_number, $existing_row );
+                    if ( ! $resolved_order ) {
+                        return new WP_Error( 'wcfh_dhl_merge_result', 'The existing tracking row was merged, but its Hub row could not be reconstructed. Reload the Hub.' );
+                    }
+                    return array(
+                        'order' => $resolved_order,
+                        'tracking' => (string) $candidate_number,
+                        'waybill' => (string) ( $existing_row['waybill'] ?? $waybill ),
+                        'source_order_id' => $order->get_id(),
+                        'matched_order_id' => wcfh_dhl_virtual_unmatched_order_id( (string) ( $existing_row['noorder_reference'] ?? '' ) ),
+                        'matched_po' => (string) ( $existing_row['po'] ?? '' ),
+                        'matched_casa_invoice' => (string) ( $existing_row['invoice'] ?? '' ),
+                        'matched_delivery_date' => (string) ( $existing_row['delivery_date'] ?? '' ),
+                        'matched_refs' => strtolower( implode( ' ', array_filter( array(
+                            (string) $candidate_number,
+                            (string) ( $existing_row['waybill'] ?? '' ),
+                            (string) ( $existing_row['po'] ?? '' ),
+                            (string) ( $existing_row['xero_invoice'] ?? '' ),
+                        ) ) ) ),
+                        'reassigned_from_order_id' => 0,
+                        'reassigned_from_po' => '',
+                        'reassigned_from_casa_invoice' => '',
+                        'reassigned_from_refs' => '',
+                        'reassigned_from_fulfillment_status' => '',
+                        'reassigned_from_fulfillment_label' => '',
+                        'reassigned_from_fulfillment_flag' => '',
+                        'reassigned_from_row_class' => '',
+                    );
+                }
+                $candidate_reference = (string) ( $candidate_row['noorder_reference'] ?? '' );
+                $candidate_owner_id = absint( $candidate_row['linked_order_id'] ?? 0 )
+                    ?: absint( $candidate_row['temporary_order_id'] ?? 0 );
+                $candidate_owner = $candidate_owner_id ? wc_get_order( $candidate_owner_id ) : null;
+                if ( $candidate_owner && ! is_a( $candidate_owner, 'WC_Order_Refund' ) ) {
+                    $candidate_reference = (string) $candidate_owner->get_order_number();
+                }
+                $error = new WP_Error(
+                    'wcfh_dhl_manual_conflict',
+                    sprintf(
+                        'These DHL identifiers already belong to %s (tracking %s%s).',
+                        $candidate_reference ?: 'another tracking row',
+                        $candidate_number,
+                        ! empty( $candidate_row['waybill'] ) ? ', Waybill ' . $candidate_row['waybill'] : ''
+                    )
+                );
+                $error->add_data( array(
+                    'order_id'          => $candidate_owner ? $candidate_owner->get_id() : 0,
+                    'order_number'      => $candidate_reference ?: (string) $candidate_number,
+                    'order_url'         => $candidate_owner ? $candidate_owner->get_edit_order_url() : '',
+                    'existing_tracking' => (string) $candidate_number,
+                    'existing_waybill'  => (string) ( $candidate_row['waybill'] ?? '' ),
+                    'tracked_reference' => $candidate_reference,
+                ), 'wcfh_dhl_manual_conflict' );
+                return $error;
             }
         }
         unset( $tracked[ $row_number ] );
@@ -5119,7 +5200,8 @@ add_action( 'wp_ajax_wcfh_dhl_manual_link', function () {
         $manual_order,
         isset( $_POST['tracking'] ) ? wp_unslash( $_POST['tracking'] ) : '',
         isset( $_POST['waybill'] ) ? wp_unslash( $_POST['waybill'] ) : '',
-        isset( $_POST['reassign_from_order_id'] ) ? absint( $_POST['reassign_from_order_id'] ) : 0
+        isset( $_POST['reassign_from_order_id'] ) ? absint( $_POST['reassign_from_order_id'] ) : 0,
+        isset( $_POST['merge_into_tracking'] ) ? wp_unslash( $_POST['merge_into_tracking'] ) : ''
     );
     wcfh_dhl_release_lock();
     if ( is_wp_error( $result ) ) {
@@ -5131,6 +5213,9 @@ add_action( 'wp_ajax_wcfh_dhl_manual_link', function () {
                 'id'     => absint( $conflict['order_id'] ?? 0 ),
                 'number' => (string) ( $conflict['order_number'] ?? '' ),
                 'url'    => esc_url_raw( (string) ( $conflict['order_url'] ?? '' ) ),
+                'tracking' => (string) ( $conflict['existing_tracking'] ?? '' ),
+                'waybill' => (string) ( $conflict['existing_waybill'] ?? '' ),
+                'tracked_reference' => (string) ( $conflict['tracked_reference'] ?? '' ),
             );
         }
         wp_send_json_error( $data, $status );

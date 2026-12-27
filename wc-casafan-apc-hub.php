@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.26
+ * Version: 2.47.27
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -5796,6 +5796,11 @@ function wcfh_render_dashboard_page() {
                 body.append('reassign_from_order_id', reassignFrom);
                 btn.removeAttribute('data-reassign-from');
             }
+            const mergeIntoTracking = btn.getAttribute('data-merge-into-tracking');
+            if (mergeIntoTracking) {
+                body.append('merge_into_tracking', mergeIntoTracking);
+                btn.removeAttribute('data-merge-into-tracking');
+            }
             const controller = new AbortController();
             const timeoutId = setTimeout(function() { controller.abort(); }, 15000);
             fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body, signal: controller.signal })
@@ -6014,7 +6019,12 @@ function wcfh_render_dashboard_page() {
                         resultEl.textContent = 'Linked ✓';
                         resultEl.style.color = '#1e7e34';
                     }
-                    showAjaxNotice('success', result.data.message, 'DHL Link: ', false);
+                    showAjaxNotice(
+                        'success',
+                        result.data.message || ('Merged into ' + (result.data.matched_order_number || 'existing row') + '.'),
+                        matchedElsewhere ? 'DHL Merge: ' : 'DHL Link: ',
+                        false
+                    );
                     applyFilters();
                     requestAnimationFrame(function() {
                         window.scrollTo(saveScrollX, saveScrollY);
@@ -6026,17 +6036,19 @@ function wcfh_render_dashboard_page() {
                             ? 'Save timed out. Reload the Hub and check whether the link was saved before retrying.'
                             : (error.message || 'The DHL link could not be saved.');
                         resultEl.style.color = '#b32d2e';
-                        if (error.conflictOrder && error.conflictOrder.url && error.conflictOrder.number) {
-                            const br = document.createElement('br');
-                            const link = document.createElement('a');
-                            link.href = error.conflictOrder.url;
-                            link.target = '_blank';
-                            link.rel = 'noopener noreferrer';
-                            link.textContent = 'Open order #' + error.conflictOrder.number;
-                            link.style.fontWeight = '600';
-                            resultEl.appendChild(br);
-                            resultEl.appendChild(link);
-                            if (String(error.conflictOrder.id) !== String(btn.getAttribute('data-order-id'))) {
+                        if (error.conflictOrder && error.conflictOrder.number) {
+                            if (error.conflictOrder.url) {
+                                const br = document.createElement('br');
+                                const link = document.createElement('a');
+                                link.href = error.conflictOrder.url;
+                                link.target = '_blank';
+                                link.rel = 'noopener noreferrer';
+                                link.textContent = 'Open order #' + error.conflictOrder.number;
+                                link.style.fontWeight = '600';
+                                resultEl.appendChild(br);
+                                resultEl.appendChild(link);
+                            }
+                            if (error.conflictOrder.url && String(error.conflictOrder.id) !== String(btn.getAttribute('data-order-id'))) {
                                 const reassignBtn = document.createElement('button');
                                 reassignBtn.type = 'button';
                                 reassignBtn.className = 'button button-small wcfh-reassign-manual-dhl-link';
@@ -6046,6 +6058,17 @@ function wcfh_render_dashboard_page() {
                                 reassignBtn.setAttribute('data-nonce', btn.getAttribute('data-nonce'));
                                 reassignBtn.setAttribute('data-reassign-from', error.conflictOrder.id);
                                 resultEl.appendChild(reassignBtn);
+                            }
+                            if (error.conflictOrder.tracked_reference && !resultEl.querySelector('.wcfh-merge-manual-dhl-link')) {
+                                const mergeBtn = document.createElement('button');
+                                mergeBtn.type = 'button';
+                                mergeBtn.className = 'button button-small wcfh-merge-manual-dhl-link';
+                                mergeBtn.textContent = 'Merge into ' + error.conflictOrder.tracked_reference;
+                                mergeBtn.style.cssText = 'margin-left:6px;';
+                                mergeBtn.setAttribute('data-order-id', btn.getAttribute('data-order-id'));
+                                mergeBtn.setAttribute('data-nonce', btn.getAttribute('data-nonce'));
+                                mergeBtn.setAttribute('data-existing-tracking', error.conflictOrder.tracking || '');
+                                resultEl.appendChild(mergeBtn);
                             }
                         }
                     }
@@ -6068,11 +6091,25 @@ function wcfh_render_dashboard_page() {
             saveBtn.click();
         });
 
+        document.addEventListener('click', function(e) {
+            const mergeBtn = e.target.closest('.wcfh-merge-manual-dhl-link');
+            if (!mergeBtn) return;
+            const box = mergeBtn.closest('.wcfh-manual-dhl-link');
+            const trackingInput = box ? box.querySelector('.wcfh-manual-dhl-tracking') : null;
+            const waybillInput = box ? box.querySelector('.wcfh-manual-dhl-waybill') : null;
+            const saveBtn = box ? box.querySelector('.wcfh-save-manual-dhl-link') : null;
+            if (!saveBtn || !trackingInput || !waybillInput) return;
+            if (!window.confirm('Merge these tracking and Waybill identifiers into the existing row?')) return;
+            saveBtn.setAttribute('data-merge-into-tracking', mergeBtn.getAttribute('data-existing-tracking'));
+            saveBtn.click();
+        });
+
         document.addEventListener('input', function(e) {
             if (!e.target.classList || (!e.target.classList.contains('wcfh-manual-dhl-tracking') && !e.target.classList.contains('wcfh-manual-dhl-waybill'))) return;
             const box = e.target.closest('.wcfh-manual-dhl-link');
             const saveBtn = box ? box.querySelector('.wcfh-save-manual-dhl-link') : null;
             if (saveBtn) saveBtn.removeAttribute('data-reassign-from');
+            if (saveBtn) saveBtn.removeAttribute('data-merge-into-tracking');
         });
 
         document.addEventListener('click', function(e) {
