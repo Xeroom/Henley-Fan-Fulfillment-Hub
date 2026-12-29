@@ -4401,29 +4401,47 @@ function wcfh_dhl_history_html() {
     return $html . '</ul></div>';
 }
 
-// Next 07:00 or 09:30 (site time).
-function wcfh_dhl_next_notif_time() {
+// Next occurrence of one scheduled weekday time (site time).
+function wcfh_dhl_next_notif_time( $at ) {
     $now = time();
-    foreach ( array( '07:00', '09:30' ) as $at ) {
-        $ts = ( new DateTime( wp_date( 'Y-m-d' ) . ' ' . $at, wp_timezone() ) )->getTimestamp();
-        if ( $ts > $now ) {
+    $next = new DateTime( wp_date( 'Y-m-d' ) . ' ' . $at, wp_timezone() );
+    do {
+        $ts = $next->getTimestamp();
+        if ( $ts > $now && (int) $next->format( 'N' ) <= 5 ) {
             return $ts;
         }
-    }
-    return ( new DateTime( 'tomorrow 07:00', wp_timezone() ) )->getTimestamp();
+        $next->modify( '+1 day' );
+    } while ( true );
 }
 
-add_action( 'admin_init', function () {
-    if ( ! wp_next_scheduled( 'wcfh_dhl_notif_cron' ) ) {
-        wp_schedule_single_event( wcfh_dhl_next_notif_time(), 'wcfh_dhl_notif_cron' );
+add_action( 'init', function () {
+    wp_clear_scheduled_hook( 'wcfh_dhl_notif_cron' );
+    foreach ( array(
+        'wcfh_dhl_notif_cron_0700' => '07:00',
+        'wcfh_dhl_notif_cron_0930' => '09:30',
+    ) as $hook => $at ) {
+        if ( ! wp_next_scheduled( $hook ) ) {
+            wp_schedule_single_event( wcfh_dhl_next_notif_time( $at ), $hook );
+        }
     }
 } );
-add_action( 'wcfh_dhl_notif_cron', function () {
+
+function wcfh_dhl_run_scheduled_notifications( $at, $hook ) {
+    // Re-arm first so a failed or interrupted poll cannot remove the next check.
+    if ( ! wp_next_scheduled( $hook ) ) {
+        wp_schedule_single_event( wcfh_dhl_next_notif_time( $at ), $hook );
+    }
     if ( wcfh_dhl_has_gmail_credentials() ) {
         $result = wcfh_dhl_poll_notifications();
         wcfh_dhl_log_history( 'DHL notifications, scheduled', is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result );
     }
-    wp_schedule_single_event( wcfh_dhl_next_notif_time(), 'wcfh_dhl_notif_cron' );
+}
+
+add_action( 'wcfh_dhl_notif_cron_0700', function () {
+    wcfh_dhl_run_scheduled_notifications( '07:00', 'wcfh_dhl_notif_cron_0700' );
+} );
+add_action( 'wcfh_dhl_notif_cron_0930', function () {
+    wcfh_dhl_run_scheduled_notifications( '09:30', 'wcfh_dhl_notif_cron_0930' );
 } );
 
 add_action( 'admin_post_wcfh_dhl_notif_now', function () {
@@ -4760,6 +4778,23 @@ function wcfh_dhl_temporary_order_matches_real_order( $temporary, $real_order ) 
     return false;
 }
 
+function wcfh_dhl_active_tracked_row_owner( $row ) {
+    foreach ( array_unique( array_filter( array(
+        absint( $row['linked_order_id'] ?? 0 ),
+        absint( $row['temporary_order_id'] ?? 0 ),
+    ) ) ) as $owner_id ) {
+        $owner = wc_get_order( $owner_id );
+        if (
+            $owner
+            && ! is_a( $owner, 'WC_Order_Refund' )
+            && ! in_array( $owner->get_status(), array( 'trash', 'cancelled' ), true )
+        ) {
+            return $owner;
+        }
+    }
+    return null;
+}
+
 function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from_order_id = 0, $merge_into_tracking = '' ) {
     if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
         return new WP_Error( 'wcfh_dhl_manual_link', 'Order not found.' );
@@ -4799,7 +4834,10 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
         $reference = (string) $order->get_meta( '_wcfh_temporary_order_reference' );
         $row_number = '';
         foreach ( $tracked as $candidate_number => $candidate_row ) {
-            if ( (string) ( $candidate_row['noorder_reference'] ?? '' ) === $reference ) {
+            if (
+                (string) ( $candidate_row['noorder_reference'] ?? '' ) === $reference
+                && ! wcfh_dhl_active_tracked_row_owner( $candidate_row )
+            ) {
                 $row_number = (string) $candidate_number;
                 break;
             }
@@ -4815,10 +4853,37 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             wcfh_dhl_identifier_variants( $waybill ),
             array_filter( array( (string) ( $virtual_row['waybill'] ?? '' ) ) )
         ) ) );
+        $same_reference_rows = array();
         foreach ( $tracked as $candidate_number => $candidate_row ) {
-            if ( $candidate_number === $row_number ) {
+            $candidate_reference = (string) ( $candidate_row['noorder_reference'] ?? '' );
+            if (
+                $candidate_reference !== $reference
+                || wcfh_dhl_active_tracked_row_owner( $candidate_row )
+            ) {
                 continue;
             }
+            $same_reference_row = wcfh_dhl_hydrate_tracked_row_from_order( $candidate_row, null );
+            $virtual_aliases = array_values( array_unique( array_merge(
+                $virtual_aliases,
+                array( (string) $candidate_number, (string) ( $same_reference_row['waybill'] ?? '' ) ),
+                (array) ( $same_reference_row['aliases'] ?? array() )
+            ) ) );
+            foreach ( array(
+                'po', 'invoice', 'xero_invoice', 'hub_note', 'ship_date', 'delivery_date',
+                'delivered', 'added', 'checked', 'status', 'estimated', 'reported', 'source'
+            ) as $copy_key ) {
+                if ( empty( $virtual_row[ $copy_key ] ) && ! empty( $same_reference_row[ $copy_key ] ) ) {
+                    $virtual_row[ $copy_key ] = $same_reference_row[ $copy_key ];
+                }
+            }
+            $same_reference_rows[] = (string) $candidate_number;
+        }
+        foreach ( $tracked as $candidate_number => $candidate_row ) {
+            if ( in_array( (string) $candidate_number, $same_reference_rows, true ) ) {
+                continue;
+            }
+            $candidate_owner = wcfh_dhl_active_tracked_row_owner( $candidate_row );
+            $candidate_reference = (string) ( $candidate_row['noorder_reference'] ?? '' );
             $candidate_ids = array_map( 'wcfh_dhl_identifier_key', array_merge(
                 array( (string) $candidate_number, (string) ( $candidate_row['waybill'] ?? '' ) ),
                 (array) ( $candidate_row['aliases'] ?? array() )
@@ -4828,13 +4893,10 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                     '' !== $merge_into_tracking
                     && wcfh_dhl_identifier_key( $candidate_number ) === wcfh_dhl_identifier_key( $merge_into_tracking )
                 ) {
-                    $candidate_owner_id = absint( $candidate_row['linked_order_id'] ?? 0 )
-                        ?: absint( $candidate_row['temporary_order_id'] ?? 0 );
-                    $candidate_owner = $candidate_owner_id ? wc_get_order( $candidate_owner_id ) : null;
                     $existing_row = wcfh_dhl_hydrate_tracked_row_from_order( $candidate_row, $candidate_owner );
                     $existing_row['aliases'] = array_values( array_unique( array_merge(
                         (array) ( $existing_row['aliases'] ?? array() ),
-                        (array) ( $virtual_row['aliases'] ?? array() ),
+                        (array) $virtual_aliases,
                         array( $row_number, $tracking, $waybill, (string) ( $virtual_row['waybill'] ?? '' ) )
                     ) ) );
                     $existing_row['waybill'] = ! empty( $existing_row['waybill'] )
@@ -4848,11 +4910,12 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                             $existing_row[ $copy_key ] = $virtual_row[ $copy_key ];
                         }
                     }
-                    unset( $tracked[ $row_number ] );
+                    foreach ( $same_reference_rows as $same_reference_number ) {
+                        unset( $tracked[ $same_reference_number ] );
+                    }
                     $tracked[ $candidate_number ] = $existing_row;
                     update_option( 'wcfh_dhl_tracked', $tracked, false );
-                    $existing_owner_id = $candidate_owner_id;
-                    $existing_order = $existing_owner_id ? wc_get_order( $existing_owner_id ) : null;
+                    $existing_order = $candidate_owner;
                     $resolved_order = $existing_order && ! is_a( $existing_order, 'WC_Order_Refund' )
                         ? $existing_order
                         : wcfh_dhl_virtual_unmatched_order( $candidate_number, $existing_row );
@@ -4893,10 +4956,6 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                         'reassigned_from_row_class' => '',
                     );
                 }
-                $candidate_reference = (string) ( $candidate_row['noorder_reference'] ?? '' );
-                $candidate_owner_id = absint( $candidate_row['linked_order_id'] ?? 0 )
-                    ?: absint( $candidate_row['temporary_order_id'] ?? 0 );
-                $candidate_owner = $candidate_owner_id ? wc_get_order( $candidate_owner_id ) : null;
                 if ( $candidate_owner && ! is_a( $candidate_owner, 'WC_Order_Refund' ) ) {
                     $candidate_reference = (string) $candidate_owner->get_order_number();
                 }
@@ -4920,7 +4979,9 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                 return $error;
             }
         }
-        unset( $tracked[ $row_number ] );
+        foreach ( $same_reference_rows as $same_reference_number ) {
+            unset( $tracked[ $same_reference_number ] );
+        }
         $virtual_row['noorder_reference'] = $reference;
         $virtual_row['waybill'] = $waybill;
         $virtual_row['aliases'] = array_values( array_filter( array_unique( array_merge(
