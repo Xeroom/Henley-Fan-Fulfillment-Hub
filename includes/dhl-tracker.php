@@ -4401,29 +4401,47 @@ function wcfh_dhl_history_html() {
     return $html . '</ul></div>';
 }
 
-// Next 07:00 or 09:30 (site time).
-function wcfh_dhl_next_notif_time() {
+// Next occurrence of one scheduled weekday time (site time).
+function wcfh_dhl_next_notif_time( $at ) {
     $now = time();
-    foreach ( array( '07:00', '09:30' ) as $at ) {
-        $ts = ( new DateTime( wp_date( 'Y-m-d' ) . ' ' . $at, wp_timezone() ) )->getTimestamp();
-        if ( $ts > $now ) {
+    $next = new DateTime( wp_date( 'Y-m-d' ) . ' ' . $at, wp_timezone() );
+    do {
+        $ts = $next->getTimestamp();
+        if ( $ts > $now && (int) $next->format( 'N' ) <= 5 ) {
             return $ts;
         }
-    }
-    return ( new DateTime( 'tomorrow 07:00', wp_timezone() ) )->getTimestamp();
+        $next->modify( '+1 day' );
+    } while ( true );
 }
 
-add_action( 'admin_init', function () {
-    if ( ! wp_next_scheduled( 'wcfh_dhl_notif_cron' ) ) {
-        wp_schedule_single_event( wcfh_dhl_next_notif_time(), 'wcfh_dhl_notif_cron' );
+add_action( 'init', function () {
+    wp_clear_scheduled_hook( 'wcfh_dhl_notif_cron' );
+    foreach ( array(
+        'wcfh_dhl_notif_cron_0700' => '07:00',
+        'wcfh_dhl_notif_cron_0930' => '09:30',
+    ) as $hook => $at ) {
+        if ( ! wp_next_scheduled( $hook ) ) {
+            wp_schedule_single_event( wcfh_dhl_next_notif_time( $at ), $hook );
+        }
     }
 } );
-add_action( 'wcfh_dhl_notif_cron', function () {
+
+function wcfh_dhl_run_scheduled_notifications( $at, $hook ) {
+    // Re-arm first so a failed or interrupted poll cannot remove the next check.
+    if ( ! wp_next_scheduled( $hook ) ) {
+        wp_schedule_single_event( wcfh_dhl_next_notif_time( $at ), $hook );
+    }
     if ( wcfh_dhl_has_gmail_credentials() ) {
         $result = wcfh_dhl_poll_notifications();
         wcfh_dhl_log_history( 'DHL notifications, scheduled', is_wp_error( $result ) ? 'Gmail error: ' . $result->get_error_message() : $result );
     }
-    wp_schedule_single_event( wcfh_dhl_next_notif_time(), 'wcfh_dhl_notif_cron' );
+}
+
+add_action( 'wcfh_dhl_notif_cron_0700', function () {
+    wcfh_dhl_run_scheduled_notifications( '07:00', 'wcfh_dhl_notif_cron_0700' );
+} );
+add_action( 'wcfh_dhl_notif_cron_0930', function () {
+    wcfh_dhl_run_scheduled_notifications( '09:30', 'wcfh_dhl_notif_cron_0930' );
 } );
 
 add_action( 'admin_post_wcfh_dhl_notif_now', function () {

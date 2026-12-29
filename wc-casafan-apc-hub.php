@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.31
+ * Version: 2.47.32
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4438,7 +4438,7 @@ function wcfh_render_dashboard_page() {
                             <a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_check_all&wcfh_return=hub' ), 'wcfh_dhl_check_all' ) ); ?>">📬 Check Casa &amp; DHL Emails Now</a>
                             <a class="button button-secondary" style="color:#b32d2e;border-color:#b32d2e;" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_dhl_reset_unassigned&wcfh_return=hub' ), 'wcfh_dhl_reset_unassigned' ) ); ?>" onclick="return confirm('Reset all unassigned DHL tracking? This permanently deletes every NOORDER row and clears its tracking/waybill data. Matched WooCommerce orders are not changed.');">🧹 Reset Hub Tracking</a>
                             <button type="button" class="button" id="wcfh-history-toggle" aria-expanded="false" aria-controls="wcfh-email-history">History</button>
-                            <span class="description" style="margin-left:8px;">ℹ️ Casa emails are checked automatically every hour, Mon–Fri 8am–6pm. DHL notification emails are checked at 7:00am and 9:30am daily.</span>
+                            <span class="description" style="margin-left:8px;">ℹ️ Casa emails are checked automatically every hour, Mon–Fri 8am–6pm. DHL notification emails are checked at 7:00am and 9:30am, Mon–Fri.</span>
                             <div id="wcfh-email-history" hidden style="flex:1 1 100%;"><?php echo wcfh_dhl_history_html(); ?></div>
                         <?php endif; ?>
                     </div>
