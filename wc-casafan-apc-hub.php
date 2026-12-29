@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.35
+ * Version: 2.47.36
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -57,14 +57,14 @@ function wcfh_fast_order_entry_url() {
             continue;
         }
         $label = strtolower( trim( preg_replace( '/\s+/', ' ', wp_strip_all_tags( (string) $item[0] ) ) ) );
-        $label = trim( preg_replace( '/\s*\d+\s*$/', '', $label ) );
+        $label = trim( preg_replace( '/[\s\x{00a0}]*\d+\s*$/u', '', $label ) );
         $is_fast_order_entry = in_array(
             $label,
             array( 'fast order entry', 'fast orders', 'phone orders', 'phone order', 'quick order entry', 'quick orders', 'add order' ),
             true
         ) || (
-            false !== strpos( $label, 'order entry' )
-            && ( false !== strpos( $label, 'fast' ) || false !== strpos( $label, 'quick' ) )
+            false !== strpos( $label, 'order' )
+            && ( false !== strpos( $label, 'entry' ) || false !== strpos( $label, 'phone' ) || false !== strpos( $label, 'fast' ) || false !== strpos( $label, 'quick' ) )
         );
         if ( ! $is_fast_order_entry ) {
             continue;
@@ -80,14 +80,17 @@ function wcfh_fast_order_entry_url() {
         return admin_url( 'admin.php?page=' . rawurlencode( $slug ) );
     }
 
-    return add_query_arg(
-        array(
-            'post_type' => 'shop_order',
-            'page'      => 'wc-orders',
-            'action'    => 'new',
-        ),
-        admin_url( 'admin.php' )
-    );
+    if (
+        class_exists( 'WC_Phone_Orders_Loader' )
+        || (
+            function_exists( 'is_plugin_active' )
+            && is_plugin_active( 'phone-orders-for-woocommerce/phone-orders-for-woocommerce.php' )
+        )
+    ) {
+        return admin_url( 'admin.php?page=phone-orders-for-woocommerce' );
+    }
+
+    return add_query_arg( 'post_type', 'shop_order', admin_url( 'post-new.php' ) );
 }
 
 // ---- Hub index table: one row per order so search and the dashboard use indexed lookups instead of scanning order meta. ----
