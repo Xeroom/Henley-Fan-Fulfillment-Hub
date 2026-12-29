@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.34
+ * Version: 2.47.35
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -58,7 +58,15 @@ function wcfh_fast_order_entry_url() {
         }
         $label = strtolower( trim( preg_replace( '/\s+/', ' ', wp_strip_all_tags( (string) $item[0] ) ) ) );
         $label = trim( preg_replace( '/\s*\d+\s*$/', '', $label ) );
-        if ( ! in_array( $label, array( 'fast order entry', 'fast orders' ), true ) ) {
+        $is_fast_order_entry = in_array(
+            $label,
+            array( 'fast order entry', 'fast orders', 'phone orders', 'phone order', 'quick order entry', 'quick orders', 'add order' ),
+            true
+        ) || (
+            false !== strpos( $label, 'order entry' )
+            && ( false !== strpos( $label, 'fast' ) || false !== strpos( $label, 'quick' ) )
+        );
+        if ( ! $is_fast_order_entry ) {
             continue;
         }
 
@@ -71,7 +79,15 @@ function wcfh_fast_order_entry_url() {
         }
         return admin_url( 'admin.php?page=' . rawurlencode( $slug ) );
     }
-    return '';
+
+    return add_query_arg(
+        array(
+            'post_type' => 'shop_order',
+            'page'      => 'wc-orders',
+            'action'    => 'new',
+        ),
+        admin_url( 'admin.php' )
+    );
 }
 
 // ---- Hub index table: one row per order so search and the dashboard use indexed lookups instead of scanning order meta. ----
@@ -4271,9 +4287,7 @@ function wcfh_render_dashboard_page() {
         <h1 class="wp-heading-inline">
             Henley Fan Fulfillment Hub
             <?php $fast_order_entry_url = wcfh_fast_order_entry_url(); ?>
-            <?php if ( '' !== $fast_order_entry_url ) : ?>
-                <a href="<?php echo esc_url( $fast_order_entry_url ); ?>" class="page-title-action" target="wcfh-fast-order-entry" title="Open Fast Order Entry">➕ Add Woo Order</a>
-            <?php endif; ?>
+            <a href="<?php echo esc_url( $fast_order_entry_url ); ?>" class="page-title-action" target="wcfh-fast-order-entry" title="Open Fast Order Entry">➕ Add Woo Order</a>
             <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wcfh_force_hub_update' ), 'wcfh_check_install_hub_update' ) ); ?>" class="page-title-action">🔄 Check &amp; Install Hub Update (v<?php echo esc_html( wcfh_get_installed_plugin_version() ); ?>)</a>
             <button type="button" id="wcfh-wide-toggle" class="page-title-action" aria-pressed="false">⛶ Hide WP menu (wide view)</button>
             <style>
