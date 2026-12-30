@@ -3505,23 +3505,25 @@ add_action( 'wcfh_dhl_cron', function () {
 
 // ---- DHL notification emails (delivery day) ----
 
-// Reads a delivery date (Y-m-d) from a DHL notification; '' if none, 'delivered' if already delivered.
-function wcfh_dhl_notification_date( $subject, $text, $sent_ts ) {
-    $text = html_entity_decode( wp_strip_all_tags( $subject . ' . ' . $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+// Reads a delivery date (Y-m-d) from a DHL notification.
+function wcfh_dhl_notification_date( $subject, $text, $sent_ts, &$confirmed_delivered = null ) {
+    $content = $subject . ' . ' . $text;
+    $content = preg_replace( '/<[^>]+>/u', ' ', $content );
+    $text = html_entity_decode( wp_strip_all_tags( $content ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
     $text = trim( preg_replace( '/[\s\x{00a0}\x{2007}\x{202f}]+/u', ' ', $text ) );
-    if ( preg_match( '/\b(?:has been|was) delivered\b|shipment\s+(?:has\s+)?been\s+delivered|delivery\s+(?:was\s+)?completed\b/i', $text ) ) {
-        return 'delivered';
-    }
-    if ( preg_match( '/\btoday\b/i', $subject ) || preg_match( '/deliver\w*[^.]{0,40}\btoday\b|\btoday\b[^.]{0,40}deliver/i', $text ) ) {
-        return wp_date( 'Y-m-d', $sent_ts );
-    }
+    $confirmed_delivered = (bool) preg_match(
+        '/\b(?:has\s+been|was|is)\s+delivered\b|\bshipment\s+(?:has\s+been|was|is)\s+delivered\b|\bdelivery\s+(?:was\s+)?completed\b/i',
+        $text
+    );
     // Prefer DHL's explicit estimated-delivery phrase over dates elsewhere in the email.
     $date_text = $text;
-    if ( preg_match( '/(?:estimated\s+)?(?:for\s+)?delivery\s+on\s+(.{0,80})/i', $text, $on ) ) {
+    if ( preg_match( '/(?:was\s+)?delivered\s+on\s+(.{0,80})/i', $text, $on ) ) {
+        $date_text = $on[1];
+    } elseif ( preg_match( '/(?:estimated\s+)?(?:for\s+)?delivery\s+on\s+(.{0,80})/i', $text, $on ) ) {
         $date_text = $on[1];
     }
     $months = 'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?';
-    $parse_month_date = function ( $day, $month, $year, $sent_ts ) {
+    $parse_month_date = function ( $day, $month, $year, $sent_ts ) use ( $confirmed_delivered ) {
         $year_was_empty = '' === $year;
         $month_numbers = array(
             'jan' => 1, 'feb' => 2, 'mar' => 3, 'apr' => 4,
@@ -3533,18 +3535,27 @@ function wcfh_dhl_notification_date( $subject, $text, $sent_ts ) {
         if ( $year_was_empty ) {
             $year = (int) wp_date( 'Y', $sent_ts );
             $sent_date = ( new DateTimeImmutable( '@' . $sent_ts ) )->setTimezone( wp_timezone() );
-            $cutoff = $sent_date->modify( '-31 days' );
-            if (
-                (int) $cutoff->format( 'Y' ) === $year
-                && ( $month_number * 100 + $day ) < ( (int) $cutoff->format( 'm' ) * 100 + (int) $cutoff->format( 'd' ) )
-            ) {
-                $year++;
+            if ( $confirmed_delivered ) {
+                if (
+                    ( $month_number * 100 + $day )
+                    > ( (int) $sent_date->format( 'm' ) * 100 + (int) $sent_date->format( 'd' ) )
+                ) {
+                    $year--;
+                }
+            } else {
+                $cutoff = $sent_date->modify( '-31 days' );
+                if (
+                    (int) $cutoff->format( 'Y' ) === $year
+                    && ( $month_number * 100 + $day ) < ( (int) $cutoff->format( 'm' ) * 100 + (int) $cutoff->format( 'd' ) )
+                ) {
+                    $year++;
+                }
             }
         } else {
             $year = (int) $year;
         }
         if ( ! checkdate( $month_number, $day, $year ) ) {
-            return '';
+            return $confirmed_delivered ? wp_date( 'Y-m-d', $sent_ts ) : '';
         }
         try {
             $candidate = new DateTimeImmutable(
@@ -3552,7 +3563,7 @@ function wcfh_dhl_notification_date( $subject, $text, $sent_ts ) {
                 wp_timezone()
             );
         } catch ( Exception $e ) {
-            return '';
+            return $confirmed_delivered ? wp_date( 'Y-m-d', $sent_ts ) : '';
         }
         return $candidate->format( 'Y-m-d' );
     };
@@ -3563,15 +3574,23 @@ function wcfh_dhl_notification_date( $subject, $text, $sent_ts ) {
         return $parse_month_date( $m[2], $m[1], $m[3] ?? '', $sent_ts );
     }
     if ( preg_match( '/\b(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})\b/', $date_text, $m ) ) {
-        return checkdate( (int) $m[2], (int) $m[1], (int) $m[3] )
-            ? sprintf( '%04d-%02d-%02d', $m[3], $m[2], $m[1] )
-            : '';
+        if ( checkdate( (int) $m[2], (int) $m[1], (int) $m[3] ) ) {
+            return sprintf( '%04d-%02d-%02d', $m[3], $m[2], $m[1] );
+        }
     }
     if ( preg_match( '/\b(\d{4})-(\d{2})-(\d{2})\b/', $date_text, $m ) ) {
         $ts = strtotime( $m[1] . '-' . $m[2] . '-' . $m[3] );
-        return false !== $ts && date( 'Y-m-d', $ts ) === $m[0] ? $m[0] : '';
+        if ( false !== $ts && date( 'Y-m-d', $ts ) === $m[0] ) {
+            return $m[0];
+        }
     }
-    return '';
+    if (
+        ! $confirmed_delivered
+        && ( preg_match( '/\btoday\b/i', $subject ) || preg_match( '/deliver\w*[^.]{0,40}\btoday\b|\btoday\b[^.]{0,40}deliver/i', $text ) )
+    ) {
+        return wp_date( 'Y-m-d', $sent_ts );
+    }
+    return $confirmed_delivered ? wp_date( 'Y-m-d', $sent_ts ) : '';
 }
 
 function wcfh_dhl_notification_numbers( $subject, $text ) {
@@ -4004,8 +4023,9 @@ function wcfh_dhl_poll_notifications() {
     }
     $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v8', false );
     $retry_seen_dates = ! get_option( 'wcfh_dhl_notification_retry_dates_v1', false );
+    $recover_seen_delivered = ! get_option( 'wcfh_dhl_notification_recover_delivered_v2', false );
     $seen = (array) get_option( 'wcfh_dhl_seen_notif', array() );
-    $notification_query = $recover_unmatched
+    $notification_query = $recover_unmatched || $recover_seen_delivered
         ? 'in:inbox newer_than:60d (from:dhl OR subject:"DHL On Demand")'
         : 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")';
     $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( $notification_query ) );
@@ -4030,7 +4050,12 @@ function wcfh_dhl_poll_notifications() {
     $lines   = array();
     $checked = 0;
     foreach ( $messages as $item ) {
-        if ( ! $recover_unmatched && ! $retry_seen_dates && in_array( $item['id'], $seen, true ) ) {
+        if (
+            ! $recover_unmatched
+            && ! $retry_seen_dates
+            && ! $recover_seen_delivered
+            && in_array( $item['id'], $seen, true )
+        ) {
             continue;
         }
         $already_seen = in_array( $item['id'], $seen, true );
@@ -4070,7 +4095,8 @@ function wcfh_dhl_poll_notifications() {
             }
         }
         $sent = ! empty( $msg['internalDate'] ) ? (int) ( $msg['internalDate'] / 1000 ) : time();
-        $date = wcfh_dhl_notification_date( $subject, $text, $sent );
+        $confirmed_delivered = false;
+        $date = wcfh_dhl_notification_date( $subject, $text, $sent, $confirmed_delivered );
         if ( '' === $date ) {
             $seen = array_values( array_filter( $seen, function ( $seen_id ) use ( $item ) {
                 return $seen_id !== $item['id'];
@@ -4611,29 +4637,39 @@ function wcfh_dhl_poll_notifications() {
                 : $number . ' (no delivery date in email; matching order already exists)';
             continue;
         }
-        $delivery_date = 'delivered' === $date ? wp_date( 'Y-m-d', $sent ) : $date;
-        $tracked[ $number ]['delivery_date'] = $delivery_date;
-        $tracked[ $number ]['delivered'] = 'delivered' === $date;
+        $delivery_date = $date;
+        $already_delivered = ! empty( $tracked[ $number ]['delivered'] );
+        $is_delivered = $confirmed_delivered || $already_delivered;
+        if ( $confirmed_delivered || ! $already_delivered ) {
+            $tracked[ $number ]['delivery_date'] = $delivery_date;
+            $tracked[ $number ]['delivered'] = $confirmed_delivered;
+        }
         foreach ( $orders as $order ) {
             if ( $order->get_meta( '_wcfh_virtual_noorder' ) ) {
                 $lines[] = $number . ' -> ' . wcfh_dhl_display_order_number( $order ) . ': '
-                    . ( 'delivered' === $date ? 'delivered' : wp_date( 'D jS M', strtotime( $date . ' 12:00:00' ) ) );
+                    . ( $is_delivered ? 'delivered' : wp_date( 'D jS M', strtotime( $date . ' 12:00:00' ) ) );
                 continue;
             }
-            $order->update_meta_data( '_wcfh_dhl_delivery_date', $delivery_date );
-            if ( 'delivered' === $date ) {
+            $order_already_delivered = (bool) $order->get_meta( '_wcfh_dhl_delivered' ) || $already_delivered;
+            if ( $confirmed_delivered || ! $order_already_delivered ) {
+                $order->update_meta_data( '_wcfh_dhl_delivery_date', $delivery_date );
+            }
+            if ( $is_delivered ) {
                 $order->update_meta_data( '_wcfh_dhl_delivered', '1' );
-            } else {
+            } elseif ( ! $order_already_delivered ) {
                 $order->delete_meta_data( '_wcfh_dhl_delivered' );
             }
             $order->save();
-            $label = 'delivered' === $date ? 'delivered' : ( wcfh_dhl_delivery_tag( $order )[1] ?? wp_date( 'D jS M', strtotime( $date . ' 12:00:00' ) ) );
+            $label = $is_delivered
+                ? 'delivered'
+                : ( wcfh_dhl_delivery_tag( $order )[1] ?? wp_date( 'D jS M', strtotime( $date . ' 12:00:00' ) ) );
             $lines[] = $number . ' -> ' . ( $created_placeholder ? 'created temporary order #' : 'order #' ) . $order->get_order_number() . ': ' . $label;
         }
     }
     update_option( 'wcfh_dhl_tracked', $tracked, false );
     update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
     update_option( 'wcfh_dhl_notification_retry_dates_v1', true, false );
+    update_option( 'wcfh_dhl_notification_recover_delivered_v2', true, false );
     if ( ! $placeholder_failed ) {
         update_option( 'wcfh_dhl_notification_placeholders_v8', true, false );
     }
