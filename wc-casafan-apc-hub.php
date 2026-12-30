@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.37
+ * Version: 2.47.39
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -5044,7 +5044,7 @@ function wcfh_render_dashboard_page() {
                                                 <input type="text"
                                                        class="wcfh-manual-dhl-tracking"
                                                        value="<?php echo esc_attr( $dhl_tracking ); ?>"
-                                                       inputmode="numeric"
+                                                       inputmode="text"
                                                        maxlength="20"
                                                        aria-label="DHL tracking number">
                                         </label>
@@ -5827,8 +5827,8 @@ function wcfh_render_dashboard_page() {
             const waybill = waybillInput ? waybillInput.value.trim() : '';
             const saveScrollX = window.scrollX;
             const saveScrollY = window.scrollY;
-            if (!/^\d{12,20}$/.test(tracking) || !/^\d{10}$/.test(waybill)) {
-                alert('Enter a 12–20 digit tracking number and the exact 10-digit DHL Waybill Number.');
+            if (!/^(?:\d{12,20}|[A-Z]{2}\d{9}[A-Z]{2})$/i.test(tracking) || !/^\d{10}$/.test(waybill)) {
+                alert('Enter a 12–20 digit tracking number (or DHL letter-prefixed identifier) and the exact 10-digit DHL Waybill Number.');
                 return;
             }
             btn.disabled = true;
@@ -7728,6 +7728,13 @@ function wcfh_ajax_reassign_dhl_order() {
     $requested_tracking = isset( $_POST['tracking'] )
         ? preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_POST['tracking'] ) )
         : '';
+    if (
+        ! $is_virtual_source
+        && '' !== $requested_tracking
+        && wcfh_dhl_identifier_key( $requested_tracking ) !== wcfh_dhl_identifier_key( $tracking )
+    ) {
+        $fail( 'The DHL tracking changed since this row was loaded. Reload the Hub before assigning it.', 409 );
+    }
     if ( $is_virtual_source && '' !== $requested_tracking ) {
         $tracking = $requested_tracking;
     }
@@ -7749,7 +7756,20 @@ function wcfh_ajax_reassign_dhl_order() {
         $fail( 'Choose a real WooCommerce order, not another temporary shipment row.', 400 );
     }
     $target_tracking = trim( (string) $target->get_meta( '_wcfh_dhl_tracking' ) );
-    if ( ! $is_virtual_source && '' !== $target_tracking && $target_tracking !== $tracking ) {
+    $split_assignment = false;
+    if (
+        '' !== $target_tracking
+        && wcfh_dhl_identifier_key( $target_tracking ) !== wcfh_dhl_identifier_key( $tracking )
+    ) {
+        $source_po = wcfh_dhl_normalize_po_value( $source->get_meta( '_casafan_po_number' ) );
+        $target_po = wcfh_dhl_normalize_po_value( $target->get_meta( '_casafan_po_number' ) );
+        $split_assignment = '' !== $source_po && $source_po === $target_po;
+    }
+    if (
+        '' !== $target_tracking
+        && wcfh_dhl_identifier_key( $target_tracking ) !== wcfh_dhl_identifier_key( $tracking )
+        && ! $split_assignment
+    ) {
         $fail( sprintf( 'Order #%s already has DHL tracking %s. No changes were made.', $target->get_order_number(), $target_tracking ), 409 );
     }
 
@@ -7866,6 +7886,7 @@ function wcfh_ajax_reassign_dhl_order() {
         $related_tracked_numbers = array_values( array_unique( $related_tracked_numbers ) );
         if (
             '' !== $target_tracking
+            && ! $split_assignment
             && wcfh_dhl_identifier_key( $target_tracking ) !== wcfh_dhl_identifier_key( $tracking )
         ) {
             $related_identifier_keys = array();
@@ -7883,6 +7904,52 @@ function wcfh_ajax_reassign_dhl_order() {
                 $fail( sprintf( 'Order #%s already has DHL tracking %s from a different shipment. No changes were made.', $target->get_order_number(), $target_tracking ), 409 );
             }
         }
+    }
+    if ( $split_assignment ) {
+        $link_result = wcfh_dhl_link_split_delivery_rows(
+            $tracked,
+            $source,
+            $tracking,
+            (string) ( $shipment_row['waybill'] ?? $source->get_meta( '_wcfh_dhl_waybill' ) ),
+            $target
+        );
+        if ( is_wp_error( $link_result ) ) {
+            $fail( $link_result->get_error_message(), 409 );
+        }
+        if ( ! $link_result ) {
+            $fail( 'The NOORDER tracking row could not be found. Reload the Hub before merging this split delivery.', 409 );
+        }
+        $summary = wcfh_dhl_merge_split_delivery_details(
+            $target,
+            $source,
+            $tracking,
+            (string) ( $shipment_row['waybill'] ?? $source->get_meta( '_wcfh_dhl_waybill' ) ),
+            $shipment_row
+        );
+        if ( ! $is_virtual_source ) {
+            $source->delete_meta_data( '_wcfh_dhl_tracking' );
+            $source->delete_meta_data( '_wcfh_temporary_dhl_tracking' );
+            $source->delete_meta_data( '_wcfh_dhl_waybill' );
+            $source->delete_meta_data( '_wcfh_dhl_aliases' );
+            $source->delete_meta_data( '_wcfh_dhl_ship_date' );
+            $source->delete_meta_data( '_wcfh_dhl_delivery_date' );
+            $source->delete_meta_data( '_wcfh_dhl_delivered' );
+            $source->update_meta_data( '_wcfh_dhl_reassigned_to', $target->get_id() );
+            $source->update_meta_data( '_wcfh_dhl_reassignment_note', $summary );
+            $source->add_order_note( $summary );
+            $source->save();
+            if ( 'cancelled' !== $source->get_status() ) {
+                $source->update_status( 'cancelled', 'NOORDER split delivery merged into the matching WooCommerce order.' );
+            }
+        }
+        wcfh_dhl_release_lock();
+        wp_send_json_success( array(
+            'message' => sprintf(
+                'Split DHL delivery %s was merged into the Details/Notes for order #%s. The order’s existing DHL delivery was unchanged.',
+                $tracking,
+                $target->get_order_number()
+            ),
+        ) );
     }
     $dhl_ship_date  = trim( (string) $source->get_meta( '_wcfh_dhl_ship_date' ) );
     $delivery_date  = trim( (string) $source->get_meta( '_wcfh_dhl_delivery_date' ) );
