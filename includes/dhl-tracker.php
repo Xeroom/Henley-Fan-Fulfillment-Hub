@@ -4023,8 +4023,9 @@ function wcfh_dhl_poll_notifications() {
     }
     $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v8', false );
     $retry_seen_dates = ! get_option( 'wcfh_dhl_notification_retry_dates_v1', false );
+    $recover_seen_delivered = ! get_option( 'wcfh_dhl_notification_recover_delivered_v2', false );
     $seen = (array) get_option( 'wcfh_dhl_seen_notif', array() );
-    $notification_query = $recover_unmatched
+    $notification_query = $recover_unmatched || $recover_seen_delivered
         ? 'in:inbox newer_than:60d (from:dhl OR subject:"DHL On Demand")'
         : 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")';
     $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( $notification_query ) );
@@ -4049,7 +4050,12 @@ function wcfh_dhl_poll_notifications() {
     $lines   = array();
     $checked = 0;
     foreach ( $messages as $item ) {
-        if ( ! $recover_unmatched && ! $retry_seen_dates && in_array( $item['id'], $seen, true ) ) {
+        if (
+            ! $recover_unmatched
+            && ! $retry_seen_dates
+            && ! $recover_seen_delivered
+            && in_array( $item['id'], $seen, true )
+        ) {
             continue;
         }
         $already_seen = in_array( $item['id'], $seen, true );
@@ -4663,6 +4669,7 @@ function wcfh_dhl_poll_notifications() {
     update_option( 'wcfh_dhl_tracked', $tracked, false );
     update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
     update_option( 'wcfh_dhl_notification_retry_dates_v1', true, false );
+    update_option( 'wcfh_dhl_notification_recover_delivered_v2', true, false );
     if ( ! $placeholder_failed ) {
         update_option( 'wcfh_dhl_notification_placeholders_v8', true, false );
     }
