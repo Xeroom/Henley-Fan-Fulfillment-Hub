@@ -4012,10 +4012,6 @@ function wcfh_dhl_delivery_tag( $order ) {
     if ( $delivered ) {
         return array( $date === $today ? 'today' : 'delivered', 'Delivered ' . wp_date( 'd M Y', strtotime( $date . ' 12:00:00' ) ) );
     }
-    if ( 'completed' === $order->get_status() ) {
-        return null;
-    }
-
     if ( $date < $today ) {
         return array( 'unconfirmed', 'Delivery unconfirmed ' . wp_date( 'd M Y', strtotime( $date . ' 12:00:00' ) ) );
     }
