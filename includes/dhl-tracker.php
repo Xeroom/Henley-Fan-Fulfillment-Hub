@@ -4080,10 +4080,7 @@ function wcfh_dhl_delivery_tag( $order ) {
         $tracking = trim( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
         $resolved = wcfh_dhl_tracked_row_for_identifier( $tracking );
         $row      = (array) ( $resolved['row'] ?? array() );
-        if ( ! empty( $row['delivered'] ) ) {
-            $date = (string) ( $row['delivery_date'] ?? '' );
-        }
-
+        $date = (string) ( $row['delivery_date'] ?? '' );
     }
     if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) ) {
         return null;
