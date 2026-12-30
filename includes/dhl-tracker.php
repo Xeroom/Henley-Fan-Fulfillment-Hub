@@ -3429,30 +3429,69 @@ add_action( 'wcfh_dhl_cron', function () {
 
 // Reads a delivery date (Y-m-d) from a DHL notification; '' if none, 'delivered' if already delivered.
 function wcfh_dhl_notification_date( $subject, $text, $sent_ts ) {
-    $text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( wp_strip_all_tags( $subject . ' . ' . $text ) ) ) );
+    $text = html_entity_decode( wp_strip_all_tags( $subject . ' . ' . $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+    $text = trim( preg_replace( '/[\s\x{00a0}\x{2007}\x{202f}]+/u', ' ', $text ) );
     if ( preg_match( '/\b(?:has been|was) delivered\b|shipment\s+(?:has\s+)?been\s+delivered|delivery\s+(?:was\s+)?completed\b/i', $text ) ) {
         return 'delivered';
     }
     if ( preg_match( '/\btoday\b/i', $subject ) || preg_match( '/deliver\w*[^.]{0,40}\btoday\b|\btoday\b[^.]{0,40}deliver/i', $text ) ) {
         return wp_date( 'Y-m-d', $sent_ts );
     }
-    // Forwarded emails carry their own "Date:" header, so prefer the date after "delivery on".
-    if ( preg_match( '/delivery\s+on\s+(.{0,40})/i', $text, $on ) ) {
-        $text = $on[1];
+    // Prefer DHL's explicit estimated-delivery phrase over dates elsewhere in the email.
+    $date_text = $text;
+    if ( preg_match( '/(?:estimated\s+)?(?:for\s+)?delivery\s+on\s+(.{0,80})/i', $text, $on ) ) {
+        $date_text = $on[1];
     }
     $months = 'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?';
-    if ( preg_match( '/\b(\d{1,2})(?:st|nd|rd|th)?\s+(' . $months . ')\b(?:,?\s+(\d{4}))?/i', $text, $m ) ) {
-        $year = ! empty( $m[3] ) ? $m[3] : wp_date( 'Y', $sent_ts );
-        $ts   = strtotime( $m[1] . ' ' . $m[2] . ' ' . $year );
-        return $ts ? wp_date( 'Y-m-d', $ts ) : '';
+    $parse_month_date = function ( $day, $month, $year, $sent_ts ) {
+        $year_was_empty = '' === $year;
+        $month_numbers = array(
+            'jan' => 1, 'feb' => 2, 'mar' => 3, 'apr' => 4,
+            'may' => 5, 'jun' => 6, 'jul' => 7, 'aug' => 8,
+            'sep' => 9, 'oct' => 10, 'nov' => 11, 'dec' => 12,
+        );
+        $month_number = $month_numbers[ strtolower( substr( $month, 0, 3 ) ) ] ?? 0;
+        $day = (int) $day;
+        if ( $year_was_empty ) {
+            $year = (int) wp_date( 'Y', $sent_ts );
+            $sent_date = ( new DateTimeImmutable( '@' . $sent_ts ) )->setTimezone( wp_timezone() );
+            $cutoff = $sent_date->modify( '-31 days' );
+            if (
+                (int) $cutoff->format( 'Y' ) === $year
+                && ( $month_number * 100 + $day ) < ( (int) $cutoff->format( 'm' ) * 100 + (int) $cutoff->format( 'd' ) )
+            ) {
+                $year++;
+            }
+        } else {
+            $year = (int) $year;
+        }
+        if ( ! checkdate( $month_number, $day, $year ) ) {
+            return '';
+        }
+        try {
+            $candidate = new DateTimeImmutable(
+                sprintf( '%04d-%02d-%02d 12:00:00', $year, $month_number, $day ),
+                wp_timezone()
+            );
+        } catch ( Exception $e ) {
+            return '';
+        }
+        return $candidate->format( 'Y-m-d' );
+    };
+    if ( preg_match( '/\b(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)?,?\s*(\d{1,2})(?:st|nd|rd|th)?\s+(' . $months . ')\b(?:,?\s+(\d{4}))?/i', $date_text, $m ) ) {
+        return $parse_month_date( $m[1], $m[2], $m[3] ?? '', $sent_ts );
     }
-    if ( preg_match( '/\b(' . $months . ')\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/i', $text, $m ) ) {
-        $year = ! empty( $m[3] ) ? $m[3] : wp_date( 'Y', $sent_ts );
-        $ts   = strtotime( $m[2] . ' ' . $m[1] . ' ' . $year );
-        return $ts ? wp_date( 'Y-m-d', $ts ) : '';
+    if ( preg_match( '/\b(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)?,?\s*(' . $months . ')\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/i', $date_text, $m ) ) {
+        return $parse_month_date( $m[2], $m[1], $m[3] ?? '', $sent_ts );
     }
-    if ( preg_match( '/\b(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})\b/', $text, $m ) ) {
-        return sprintf( '%04d-%02d-%02d', $m[3], $m[2], $m[1] );
+    if ( preg_match( '/\b(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})\b/', $date_text, $m ) ) {
+        return checkdate( (int) $m[2], (int) $m[1], (int) $m[3] )
+            ? sprintf( '%04d-%02d-%02d', $m[3], $m[2], $m[1] )
+            : '';
+    }
+    if ( preg_match( '/\b(\d{4})-(\d{2})-(\d{2})\b/', $date_text, $m ) ) {
+        $ts = strtotime( $m[1] . '-' . $m[2] . '-' . $m[3] );
+        return false !== $ts && date( 'Y-m-d', $ts ) === $m[0] ? $m[0] : '';
     }
     return '';
 }
@@ -3886,6 +3925,7 @@ function wcfh_dhl_poll_notifications() {
         return new WP_Error( 'wcfh_dhl_busy', 'A Casa or DHL email check is already running. Please try again shortly.' );
     }
     $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v8', false );
+    $retry_seen_dates = ! get_option( 'wcfh_dhl_notification_retry_dates_v1', false );
     $seen = (array) get_option( 'wcfh_dhl_seen_notif', array() );
     $notification_query = $recover_unmatched
         ? 'in:inbox newer_than:60d (from:dhl OR subject:"DHL On Demand")'
@@ -3912,7 +3952,7 @@ function wcfh_dhl_poll_notifications() {
     $lines   = array();
     $checked = 0;
     foreach ( $messages as $item ) {
-        if ( ! $recover_unmatched && in_array( $item['id'], $seen, true ) ) {
+        if ( ! $recover_unmatched && ! $retry_seen_dates && in_array( $item['id'], $seen, true ) ) {
             continue;
         }
         $already_seen = in_array( $item['id'], $seen, true );
@@ -3953,6 +3993,11 @@ function wcfh_dhl_poll_notifications() {
         }
         $sent = ! empty( $msg['internalDate'] ) ? (int) ( $msg['internalDate'] / 1000 ) : time();
         $date = wcfh_dhl_notification_date( $subject, $text, $sent );
+        if ( '' === $date ) {
+            $seen = array_values( array_filter( $seen, function ( $seen_id ) use ( $item ) {
+                return $seen_id !== $item['id'];
+            } ) );
+        }
         $identifiers = array_values( array_unique( array_merge( array( $number ), $notification_numbers, $resolved_identifiers ) ) );
         $orders = wcfh_dhl_find_orders_by_identifiers( $identifiers );
         $identifier_temporary_orders = array_values( array_filter( $orders, function ( $order ) {
@@ -4451,9 +4496,9 @@ function wcfh_dhl_poll_notifications() {
                 $placeholder = wcfh_dhl_unmatched_placeholder( $number, $tracked_row );
                 if ( ! $placeholder ) {
                     $placeholder_failed = true;
-                    if ( ! $already_seen ) {
-                        array_pop( $seen );
-                    }
+                    $seen = array_values( array_filter( $seen, function ( $seen_id ) use ( $item ) {
+                        return $seen_id !== $item['id'];
+                    } ) );
                     $lines[] = $number . ' -> no matching order; temporary order could not be created';
                     continue;
                 }
@@ -4510,6 +4555,7 @@ function wcfh_dhl_poll_notifications() {
     }
     update_option( 'wcfh_dhl_tracked', $tracked, false );
     update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
+    update_option( 'wcfh_dhl_notification_retry_dates_v1', true, false );
     if ( ! $placeholder_failed ) {
         update_option( 'wcfh_dhl_notification_placeholders_v8', true, false );
     }
