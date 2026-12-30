@@ -4132,8 +4132,9 @@ function wcfh_dhl_poll_notifications() {
     $recover_unmatched = ! get_option( 'wcfh_dhl_notification_placeholders_v8', false );
     $retry_seen_dates = ! get_option( 'wcfh_dhl_notification_retry_dates_v1', false );
     $recover_seen_delivered = ! get_option( 'wcfh_dhl_notification_recover_delivered_v2', false );
+    $recover_seen_text = ! get_option( 'wcfh_dhl_notification_recover_text_v1', false );
     $seen = (array) get_option( 'wcfh_dhl_seen_notif', array() );
-    $notification_query = $recover_unmatched || $recover_seen_delivered
+    $notification_query = $recover_unmatched || $recover_seen_delivered || $recover_seen_text
         ? 'in:inbox newer_than:60d (from:dhl OR subject:"DHL On Demand")'
         : 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")';
     $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( $notification_query ) );
@@ -4162,6 +4163,7 @@ function wcfh_dhl_poll_notifications() {
             ! $recover_unmatched
             && ! $retry_seen_dates
             && ! $recover_seen_delivered
+            && ! $recover_seen_text
             && in_array( $item['id'], $seen, true )
         ) {
             continue;
@@ -4179,6 +4181,10 @@ function wcfh_dhl_poll_notifications() {
         }
         $subject = wcfh_dhl_header( $msg, 'Subject' );
         $text    = wcfh_dhl_part_text( $msg['payload'] ?? array() );
+        $snippet = trim( html_entity_decode( (string) ( $msg['snippet'] ?? '' ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+        if ( '' !== $snippet && false === stripos( $text, $snippet ) ) {
+            $text = trim( $text . ' ' . $snippet );
+        }
         $notification_numbers = wcfh_dhl_notification_numbers( $subject, $text );
         $notification_waybills = wcfh_dhl_notification_waybills( $subject, $text );
         if ( empty( $notification_numbers ) ) {
@@ -4840,6 +4846,7 @@ function wcfh_dhl_poll_notifications() {
     update_option( 'wcfh_dhl_seen_notif', array_slice( $seen, -200 ), false );
     update_option( 'wcfh_dhl_notification_retry_dates_v1', true, false );
     update_option( 'wcfh_dhl_notification_recover_delivered_v2', true, false );
+    update_option( 'wcfh_dhl_notification_recover_text_v1', true, false );
     if ( ! $placeholder_failed ) {
         update_option( 'wcfh_dhl_notification_placeholders_v8', true, false );
     }
