@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.39
+ * Version: 2.47.40
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4994,6 +4994,9 @@ function wcfh_render_dashboard_page() {
                                         $has_dhl_reference = '' !== $dhl_tracking || '' !== $dhl_waybill;
                                         $dhl_manually_linked = (bool) $order->get_meta( '_wcfh_dhl_manually_linked' );
                                         $hub_note = wcfh_format_hub_note( $order->get_meta( '_wcfh_hub_internal_note' ) );
+                                        $split_deliveries = function_exists( 'wcfh_dhl_split_deliveries_for_order' )
+                                            ? wcfh_dhl_split_deliveries_for_order( $order )
+                                            : array();
                                     ?>
                                     <label style="display:block;font-size:10px;font-weight:600;color:#3c434a;">Hub note (internal only)
                                         <input type="text"
@@ -5038,6 +5041,25 @@ function wcfh_render_dashboard_page() {
                                             <span class="wcfh-dhl-manual-flag" title="Tracking and waybill linked manually">Manual</span>
                                         <?php endif; ?>
                                     </span>
+                                    <?php foreach ( $split_deliveries as $split_delivery ) :
+                                        $split_tracking = preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $split_delivery['tracking'] ?? '' ) );
+                                        $split_waybill = preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $split_delivery['waybill'] ?? '' ) );
+                                        $split_date = trim( (string) ( $split_delivery['delivery_date'] ?? '' ) );
+                                        $split_label = 'Split DHL';
+                                        if ( '' !== $split_date && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $split_date ) ) {
+                                            $split_label .= ' ' . wp_date( 'j M Y', strtotime( $split_date . ' 12:00:00' ) );
+                                        }
+                                        ?>
+                                        <span style="display:inline-block; background:#eef2ff; color:#3730a3; border-left:3px solid #4f46e5; padding:3px 6px; font-size:11px; margin:2px 0 4px;">
+                                            <?php echo esc_html( $split_label ); ?>:
+                                            <?php if ( '' !== $split_tracking ) : ?>
+                                                <a href="<?php echo esc_url( wcfh_dhl_track_url( $split_tracking ) ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html( $split_tracking ); ?></a>
+                                            <?php endif; ?>
+                                            <?php if ( '' !== $split_waybill && wcfh_dhl_identifier_key( $split_waybill ) !== wcfh_dhl_identifier_key( $split_tracking ) ) : ?>
+                                                / <a href="<?php echo esc_url( wcfh_dhl_track_url( $split_waybill ) ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html( $split_waybill ); ?></a>
+                                            <?php endif; ?>
+                                        </span><br>
+                                    <?php endforeach; ?>
                                     <div class="wcfh-manual-dhl-link"<?php echo $dhl_is_linked ? ' hidden' : ''; ?>>
                                         <label>
                                                     Tracking no.
@@ -7756,12 +7778,17 @@ function wcfh_ajax_reassign_dhl_order() {
         $fail( 'Choose a real WooCommerce order, not another temporary shipment row.', 400 );
     }
     $target_tracking = trim( (string) $target->get_meta( '_wcfh_dhl_tracking' ) );
+    $tracked_for_assignment = (array) get_option( 'wcfh_dhl_tracked', array() );
+    $source_tracked_match = wcfh_dhl_tracked_row_for_identifier( $tracking, $tracked_for_assignment );
     $split_assignment = false;
     if (
         '' !== $target_tracking
         && wcfh_dhl_identifier_key( $target_tracking ) !== wcfh_dhl_identifier_key( $tracking )
     ) {
         $source_po = wcfh_dhl_normalize_po_value( $source->get_meta( '_casafan_po_number' ) );
+        if ( '' === $source_po ) {
+            $source_po = wcfh_dhl_normalize_po_value( $source_tracked_match['row']['po'] ?? '' );
+        }
         $target_po = wcfh_dhl_normalize_po_value( $target->get_meta( '_casafan_po_number' ) );
         $split_assignment = '' !== $source_po && $source_po === $target_po;
     }
