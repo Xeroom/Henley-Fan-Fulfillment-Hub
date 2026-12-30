@@ -5411,6 +5411,10 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             wcfh_dhl_identifier_variants( $waybill ),
             array_filter( array( (string) ( $virtual_row['waybill'] ?? '' ) ) )
         ) ) );
+        $submitted_identifier_keys = array_values( array_filter( array_map(
+            'wcfh_dhl_identifier_key',
+            array( $tracking, $waybill )
+        ) ) );
         $same_reference_rows = array();
         foreach ( $tracked as $candidate_number => $candidate_row ) {
             $candidate_reference = (string) ( $candidate_row['noorder_reference'] ?? '' );
@@ -5449,7 +5453,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                 array( (string) $candidate_number, (string) ( $candidate_row['waybill'] ?? '' ) ),
                 (array) ( $candidate_row['aliases'] ?? array() )
             ) );
-            if ( array_intersect( $candidate_ids, array_map( 'wcfh_dhl_identifier_key', $virtual_aliases ) ) ) {
+            if ( array_intersect( $candidate_ids, $submitted_identifier_keys ) ) {
                 if ( count( $candidate_owners ) > 1 ) {
                     $owner_numbers = implode( ', #', array_map( function ( $owner ) {
                         return (string) $owner->get_order_number();
