@@ -5045,13 +5045,13 @@ function wcfh_render_dashboard_page() {
                                         $split_tracking = preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $split_delivery['tracking'] ?? '' ) );
                                         $split_waybill = preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $split_delivery['waybill'] ?? '' ) );
                                         $split_date = trim( (string) ( $split_delivery['delivery_date'] ?? '' ) );
-                                        $split_label = 'Split DHL';
+                                        $split_label = 'split DHL';
                                         if ( '' !== $split_date && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $split_date ) ) {
                                             $split_label .= ' ' . wp_date( 'j M Y', strtotime( $split_date . ' 12:00:00' ) );
                                         }
                                         ?>
-                                        <span style="display:inline-block; background:#eef2ff; color:#3730a3; border-left:3px solid #4f46e5; padding:3px 6px; font-size:11px; margin:2px 0 4px;">
-                                            <?php echo esc_html( $split_label ); ?>:
+                                        <span class="wcfh-dhl-reassignment-note" style="display:block; background:#fff6d6; color:#7a5200; border-left:3px solid #e0a800; padding:3px 6px; font-size:11px; margin:4px 0 0;">
+                                            ↪ Merged <?php echo esc_html( $split_label ); ?>:
                                             <?php if ( '' !== $split_tracking ) : ?>
                                                 <a href="<?php echo esc_url( wcfh_dhl_track_url( $split_tracking ) ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html( $split_tracking ); ?></a>
                                             <?php endif; ?>
