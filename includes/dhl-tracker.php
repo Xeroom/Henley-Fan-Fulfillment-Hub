@@ -1108,10 +1108,88 @@ function wcfh_dhl_merge_split_delivery_details( $target, $source, $tracking, $wa
         $target->add_order_note( $summary );
         $changed = true;
     }
+    $split_deliveries = (array) $target->get_meta( '_wcfh_dhl_split_deliveries' );
+    $tracking_key = wcfh_dhl_identifier_key( $tracking );
+    $stored_delivery = array(
+        'tracking'      => $tracking,
+        'waybill'       => $waybill,
+        'delivery_date' => $delivery_date,
+        'delivered'     => $delivered,
+        'status'        => trim( (string) ( $row['status'] ?? '' ) ),
+        'summary'       => $summary,
+    );
+    foreach ( $split_deliveries as $stored_key => $stored ) {
+        if ( wcfh_dhl_identifier_key( $stored['tracking'] ?? $stored_key ) === $tracking_key ) {
+            unset( $split_deliveries[ $stored_key ] );
+        }
+    }
+    $split_deliveries[ $tracking_key ] = $stored_delivery;
+    $target->update_meta_data( '_wcfh_dhl_split_deliveries', array_values( $split_deliveries ) );
+    $changed = true;
     if ( $changed ) {
         $target->save();
     }
     return $summary;
+}
+
+function wcfh_dhl_split_deliveries_for_order( $order ) {
+    if ( ! $order || is_a( $order, 'WC_Order_Refund' ) ) {
+        return array();
+    }
+    $primary_key = wcfh_dhl_identifier_key( (string) $order->get_meta( '_wcfh_dhl_tracking' ) );
+    $deliveries = array();
+    foreach ( (array) $order->get_meta( '_wcfh_dhl_split_deliveries' ) as $delivery ) {
+        $tracking = trim( (string) ( $delivery['tracking'] ?? '' ) );
+        $key = wcfh_dhl_identifier_key( $tracking );
+        if ( '' !== $key && $key !== $primary_key ) {
+            $deliveries[ $key ] = $delivery;
+        }
+    }
+    foreach ( (array) get_option( 'wcfh_dhl_tracked', array() ) as $number => $row ) {
+        if ( absint( $row['linked_order_id'] ?? 0 ) !== (int) $order->get_id() ) {
+            continue;
+        }
+        $key = wcfh_dhl_identifier_key( (string) $number );
+        $live_keys = array_values( array_unique( array_filter( array_map(
+            'wcfh_dhl_identifier_key',
+            array_merge(
+                array( (string) $number, (string) ( $row['waybill'] ?? '' ) ),
+                (array) ( $row['aliases'] ?? array() )
+            )
+        ) ) ) );
+        if ( '' === $key ) {
+            continue;
+        }
+        $delivery = array();
+        foreach ( $deliveries as $delivery_key => $stored_delivery ) {
+            $stored = (array) $stored_delivery;
+            $stored_keys = array_values( array_filter( array_map(
+                'wcfh_dhl_identifier_key',
+                array( (string) ( $stored['tracking'] ?? '' ), (string) ( $stored['waybill'] ?? '' ) )
+            ) ) );
+            if ( array_intersect( $live_keys, $stored_keys ) ) {
+                $delivery = array_merge( $delivery, $stored );
+                unset( $deliveries[ $delivery_key ] );
+            }
+        }
+        if ( in_array( $primary_key, $live_keys, true ) ) {
+            continue;
+        }
+        $live_delivery = array(
+            'tracking'       => (string) $number,
+            'waybill'        => (string) ( $row['waybill'] ?? '' ),
+            'delivery_date'  => (string) ( $row['delivery_date'] ?? '' ),
+            'delivered'      => ! empty( $row['delivered'] ),
+            'status'         => (string) ( $row['status'] ?? '' ),
+        );
+        foreach ( $live_delivery as $field => $value ) {
+            if ( '' !== (string) $value || ! array_key_exists( $field, $delivery ) ) {
+                $delivery[ $field ] = $value;
+            }
+        }
+        $deliveries[ $key ] = $delivery;
+    }
+    return array_values( $deliveries );
 }
 
 function wcfh_dhl_link_split_delivery_rows( &$tracked, $source, $tracking, $waybill, $target ) {
