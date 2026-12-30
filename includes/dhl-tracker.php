@@ -41,9 +41,30 @@ function wcfh_dhl_redirect_uri() {
     return admin_url( 'admin-post.php?action=wcfh_dhl_oauth' );
 }
 
+function wcfh_dhl_notice_transient_key( $token ) {
+    return 'wcfh_dhl_notice_' . get_current_user_id() . '_' . preg_replace( '/[^A-Za-z0-9]/', '', (string) $token );
+}
+
+function wcfh_dhl_consume_notice() {
+    if ( ! empty( $_GET['wcfh_dhl_notice_key'] ) ) {
+        $key = wcfh_dhl_notice_transient_key( sanitize_text_field( wp_unslash( $_GET['wcfh_dhl_notice_key'] ) ) );
+        $notice = get_transient( $key );
+        if ( false !== $notice ) {
+            delete_transient( $key );
+            return (string) $notice;
+        }
+        return '';
+    }
+    return ! empty( $_GET['wcfh_dhl_notice'] )
+        ? rawurldecode( sanitize_text_field( wp_unslash( $_GET['wcfh_dhl_notice'] ) ) )
+        : '';
+}
+
 function wcfh_dhl_back( $notice ) {
     $page = ( isset( $_REQUEST['wcfh_return'] ) && 'hub' === $_REQUEST['wcfh_return'] ) ? 'wc-casafan-apc-hub' : WCFH_DHL_PAGE;
-    wp_safe_redirect( add_query_arg( array( 'page' => $page, 'wcfh_dhl_notice' => rawurlencode( $notice ) ), admin_url( 'admin.php' ) ) );
+    $token = wp_generate_password( 24, false, false );
+    set_transient( wcfh_dhl_notice_transient_key( $token ), (string) $notice, 5 * MINUTE_IN_SECONDS );
+    wp_safe_redirect( add_query_arg( array( 'page' => $page, 'wcfh_dhl_notice_key' => $token ), admin_url( 'admin.php' ) ) );
     exit;
 }
 
@@ -6110,8 +6131,9 @@ function wcfh_dhl_render_page() {
     };
 
     echo '<div class="wrap"><h1>DHL Tracker</h1>';
-    if ( ! empty( $_GET['wcfh_dhl_notice'] ) ) {
-        echo '<div class="notice notice-info"><p>' . esc_html( rawurldecode( wp_unslash( $_GET['wcfh_dhl_notice'] ) ) ) . '</p></div>';
+    $dhl_notice = wcfh_dhl_consume_notice();
+    if ( '' !== $dhl_notice ) {
+        echo '<div class="notice notice-info"><p>' . esc_html( $dhl_notice ) . '</p></div>';
     }
 
     echo '<h2>Look up a tracking number</h2><form method="post" action="' . $post . '">';
