@@ -1134,7 +1134,9 @@ function wcfh_dhl_merge_split_delivery_details( $target, $source, $tracking, $wa
     $details = array_filter( array(
         '' !== $tracking ? 'Tracking ' . $tracking : '',
         '' !== $waybill ? 'Waybill ' . $waybill : '',
-        ! $delivered && '' !== trim( (string) ( $row['status'] ?? '' ) )
+        ! $delivered
+        && '' !== trim( (string) ( $row['status'] ?? '' ) )
+        && 0 !== stripos( trim( (string) $row['status'] ), 'Error:' )
             ? 'Status ' . trim( (string) $row['status'] )
             : '',
         '' !== $delivery_date && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $delivery_date )
@@ -1277,10 +1279,15 @@ function wcfh_dhl_link_split_delivery_rows( &$tracked, $source, $tracking, $wayb
             array( (string) $number, (string) ( $row['waybill'] ?? '' ) ),
             (array) ( $row['aliases'] ?? array() )
         ) ) ) );
+        $verified_owners = wcfh_dhl_active_tracked_row_owners( $row, (string) $number );
+        $verified_owner_ids = array_map( function ( $owner ) {
+            return (int) $owner->get_id();
+        }, $verified_owners );
+        wcfh_dhl_clear_stale_tracked_row_owners( $tracked[ $number ], $verified_owners );
         $matches_shipment = ! empty( array_intersect( $row_keys, $shipment_keys ) );
         $matches_source = (string) $number === $resolved_number
             || ( '' !== $reference && (string) ( $row['noorder_reference'] ?? '' ) === $reference )
-            || ( $source_id && absint( $row['temporary_order_id'] ?? 0 ) === $source_id );
+            || in_array( $source_id, $verified_owner_ids, true );
         if ( $matches_source && '' !== $waybill_key && in_array( $waybill_key, $row_keys, true ) ) {
             $waybill_belongs_to_source = true;
         }
@@ -1290,23 +1297,14 @@ function wcfh_dhl_link_split_delivery_rows( &$tracked, $source, $tracking, $wayb
         ) {
             continue;
         }
-        foreach ( array_unique( array_filter( array(
-            absint( $row['linked_order_id'] ?? 0 ),
-            absint( $row['temporary_order_id'] ?? 0 ),
-        ) ) ) as $owner_id ) {
-            $owner = wc_get_order( $owner_id );
-            if (
-                $owner
-                && ! is_a( $owner, 'WC_Order_Refund' )
-                && ! in_array( $owner->get_status(), array( 'trash', 'cancelled' ), true )
-                && ! in_array( (int) $owner_id, array_filter( array( (int) $source_id, (int) $target->get_id() ) ), true )
-            ) {
+        foreach ( $verified_owners as $resolved_owner ) {
+            if ( ! in_array( $resolved_owner->get_id(), array_filter( array( (int) $source_id, (int) $target->get_id() ) ), true ) ) {
                 return new WP_Error(
                     'wcfh_dhl_split_delivery_owner',
                     sprintf(
                         'Tracking row %s is already assigned to WooCommerce order #%s. Resolve that assignment before merging the split delivery.',
                         $number,
-                        $owner->get_order_number()
+                        $resolved_owner->get_order_number()
                     )
                 );
             }
@@ -1324,11 +1322,11 @@ function wcfh_dhl_link_split_delivery_rows( &$tracked, $source, $tracking, $wayb
             'The submitted Waybill number was not found in the NOORDER shipment. Reload the Hub and try again.'
         );
     }
-    $resolved_row = (array) ( $resolved['row'] ?? array() );
-    $resolved_owner_ids = array_unique( array_filter( array(
-        absint( $resolved_row['linked_order_id'] ?? 0 ),
-        absint( $resolved_row['temporary_order_id'] ?? 0 ),
-    ) ) );
+    $resolved_row = (array) ( $tracked[ $resolved_number ] ?? $resolved['row'] ?? array() );
+    $resolved_owners = wcfh_dhl_active_tracked_row_owners( $resolved_row, $resolved_number );
+    $resolved_owner_ids = array_map( function ( $owner ) {
+        return (int) $owner->get_id();
+    }, $resolved_owners );
     $resolved_belongs_to_source = (string) ( $resolved_row['noorder_reference'] ?? '' ) === $reference
         || in_array( $source_id, $resolved_owner_ids, true )
         || ( '' === $reference && empty( $resolved_owner_ids ) );
@@ -5286,7 +5284,18 @@ function wcfh_dhl_temporary_order_matches_real_order( $temporary, $real_order ) 
     return false;
 }
 
-function wcfh_dhl_active_tracked_row_owner( $row ) {
+function wcfh_dhl_active_tracked_row_owners( $row, $tracking = '' ) {
+    $row_identifiers = array_values( array_filter( array_map(
+        'wcfh_dhl_identifier_key',
+        array_merge(
+            array( (string) $tracking, (string) ( $row['waybill'] ?? '' ) ),
+            (array) ( $row['aliases'] ?? array() )
+        )
+    ) ) );
+    if ( empty( $row_identifiers ) ) {
+        $row_identifiers = array();
+    }
+    $owners = array();
     foreach ( array_unique( array_filter( array(
         absint( $row['linked_order_id'] ?? 0 ),
         absint( $row['temporary_order_id'] ?? 0 ),
@@ -5297,10 +5306,48 @@ function wcfh_dhl_active_tracked_row_owner( $row ) {
             && ! is_a( $owner, 'WC_Order_Refund' )
             && ! in_array( $owner->get_status(), array( 'trash', 'cancelled' ), true )
         ) {
-            return $owner;
+            $owner_identifiers = array_values( array_filter( array_map(
+                'wcfh_dhl_identifier_key',
+                array_merge(
+                    array(
+                        (string) $owner->get_meta( '_wcfh_dhl_tracking' ),
+                        (string) $owner->get_meta( '_wcfh_dhl_waybill' ),
+                    ),
+                    (array) $owner->get_meta( '_wcfh_dhl_aliases' )
+                )
+            ) ) );
+            foreach ( (array) $owner->get_meta( '_wcfh_dhl_split_deliveries' ) as $split_delivery ) {
+                $owner_identifiers = array_values( array_unique( array_merge(
+                    $owner_identifiers,
+                    array_filter( array_map( 'wcfh_dhl_identifier_key', array(
+                        (string) ( $split_delivery['tracking'] ?? '' ),
+                        (string) ( $split_delivery['waybill'] ?? '' ),
+                    ) ) )
+                ) ) );
+            }
+            if ( array_intersect( $row_identifiers, $owner_identifiers ) ) {
+                $owners[ $owner->get_id() ] = $owner;
+            }
         }
     }
-    return null;
+    return array_values( $owners );
+}
+
+function wcfh_dhl_active_tracked_row_owner( $row, $tracking = '' ) {
+    $owners = wcfh_dhl_active_tracked_row_owners( $row, $tracking );
+    return $owners ? reset( $owners ) : null;
+}
+
+function wcfh_dhl_clear_stale_tracked_row_owners( &$row, $verified_owners ) {
+    $verified_ids = array_fill_keys( array_map( function ( $owner ) {
+        return (int) $owner->get_id();
+    }, (array) $verified_owners ), true );
+    foreach ( array( 'linked_order_id', 'temporary_order_id' ) as $key ) {
+        $owner_id = absint( $row[ $key ] ?? 0 );
+        if ( $owner_id && empty( $verified_ids[ $owner_id ] ) ) {
+            unset( $row[ $key ] );
+        }
+    }
 }
 
 function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from_order_id = 0, $merge_into_tracking = '' ) {
@@ -5347,7 +5394,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
         foreach ( $tracked as $candidate_number => $candidate_row ) {
             if (
                 (string) ( $candidate_row['noorder_reference'] ?? '' ) === $reference
-                && ! wcfh_dhl_active_tracked_row_owner( $candidate_row )
+                && ! wcfh_dhl_active_tracked_row_owner( $candidate_row, (string) $candidate_number )
             ) {
                 $row_number = (string) $candidate_number;
                 break;
@@ -5369,7 +5416,7 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             $candidate_reference = (string) ( $candidate_row['noorder_reference'] ?? '' );
             if (
                 $candidate_reference !== $reference
-                || wcfh_dhl_active_tracked_row_owner( $candidate_row )
+                || wcfh_dhl_active_tracked_row_owner( $candidate_row, (string) $candidate_number )
             ) {
                 continue;
             }
@@ -5394,13 +5441,24 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             if ( in_array( (string) $candidate_number, $same_reference_rows, true ) ) {
                 continue;
             }
-            $candidate_owner = wcfh_dhl_active_tracked_row_owner( $candidate_row );
+            $candidate_owners = wcfh_dhl_active_tracked_row_owners( $candidate_row, (string) $candidate_number );
+            wcfh_dhl_clear_stale_tracked_row_owners( $tracked[ $candidate_number ], $candidate_owners );
+            $candidate_owner = $candidate_owners ? reset( $candidate_owners ) : null;
             $candidate_reference = (string) ( $candidate_row['noorder_reference'] ?? '' );
             $candidate_ids = array_map( 'wcfh_dhl_identifier_key', array_merge(
                 array( (string) $candidate_number, (string) ( $candidate_row['waybill'] ?? '' ) ),
                 (array) ( $candidate_row['aliases'] ?? array() )
             ) );
             if ( array_intersect( $candidate_ids, array_map( 'wcfh_dhl_identifier_key', $virtual_aliases ) ) ) {
+                if ( count( $candidate_owners ) > 1 ) {
+                    $owner_numbers = implode( ', #', array_map( function ( $owner ) {
+                        return (string) $owner->get_order_number();
+                    }, $candidate_owners ) );
+                    return new WP_Error(
+                        'wcfh_dhl_manual_multiple_owners',
+                        'These DHL identifiers are still assigned to multiple orders (#' . $owner_numbers . '). Resolve the ownership conflict before merging.'
+                    );
+                }
                 if (
                     '' !== $merge_into_tracking
                     && wcfh_dhl_identifier_key( $candidate_number ) === wcfh_dhl_identifier_key( $merge_into_tracking )
@@ -5471,6 +5529,19 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
                 }
                 if ( $candidate_owner && ! is_a( $candidate_owner, 'WC_Order_Refund' ) ) {
                     $candidate_reference = (string) $candidate_owner->get_order_number();
+                }
+                if (
+                    ! $candidate_owner
+                    && (
+                        ! empty( $candidate_row['linked_order_id'] )
+                        || ! empty( $candidate_row['temporary_order_id'] )
+                    )
+                ) {
+                    unset(
+                        $tracked[ $candidate_number ]['linked_order_id'],
+                        $tracked[ $candidate_number ]['temporary_order_id']
+                    );
+                    continue;
                 }
                 $error = new WP_Error(
                     'wcfh_dhl_manual_conflict',
@@ -5681,39 +5752,37 @@ function wcfh_dhl_manual_link_order( $order, $tracking, $waybill, $reassign_from
             }
             $aliases = array_values( array_unique( array_merge( $aliases, $known ) ) );
             $identifier_keys = array_values( array_unique( array_merge( $identifier_keys, $known_keys ) ) );
-            $owner_ids = array_values( array_unique( array_filter( array(
-                absint( $row['linked_order_id'] ?? 0 ),
-                absint( $row['temporary_order_id'] ?? 0 ),
-            ) ) ) );
-            foreach ( $owner_ids as $owner_id ) {
-                if ( $owner_id !== $order->get_id() ) {
-                    $conflict = wc_get_order( $owner_id );
-                    if ( ! $conflict || is_a( $conflict, 'WC_Order_Refund' ) ) {
-                        continue;
-                    }
-                    if ( wcfh_dhl_temporary_order_matches_real_order( $conflict, $order ) ) {
-                        $temporary_sources[ $conflict->get_id() ] = $conflict;
-                        continue;
-                    }
-                    if ( $reassign_source && $conflict->get_id() === $reassign_source->get_id() ) {
-                        continue;
-                    }
-                    if ( $source_order->get_meta( '_wcfh_temporary_casa_shipment' ) && ! $conflict->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
-                        $real_identifier_owners[ $conflict->get_id() ] = $conflict;
-                        $temporary_sources[ $source_order->get_id() ] = $source_order;
-                        continue;
-                    }
-                    $error = new WP_Error(
-                        'wcfh_dhl_manual_conflict',
-                        sprintf( 'Those DHL identifiers are already linked to order #%s.', $conflict->get_order_number() )
-                    );
-                    $error->add_data( array(
-                        'order_id'     => $conflict->get_id(),
-                        'order_number' => $conflict->get_order_number(),
-                        'order_url'    => $conflict->get_edit_order_url(),
-                    ), 'wcfh_dhl_manual_conflict' );
-                    return $error;
+            $conflicts = wcfh_dhl_active_tracked_row_owners( $row, (string) $tracked_number );
+            wcfh_dhl_clear_stale_tracked_row_owners( $tracked[ $tracked_number ], $conflicts );
+            if ( ! $conflicts ) {
+                continue;
+            }
+            foreach ( $conflicts as $conflict ) {
+                if ( $conflict->get_id() === $order->get_id() ) {
+                    continue;
                 }
+                if ( wcfh_dhl_temporary_order_matches_real_order( $conflict, $order ) ) {
+                    $temporary_sources[ $conflict->get_id() ] = $conflict;
+                    continue;
+                }
+                if ( $reassign_source && $conflict->get_id() === $reassign_source->get_id() ) {
+                    continue;
+                }
+                if ( $source_order->get_meta( '_wcfh_temporary_casa_shipment' ) && ! $conflict->get_meta( '_wcfh_temporary_casa_shipment' ) ) {
+                    $real_identifier_owners[ $conflict->get_id() ] = $conflict;
+                    $temporary_sources[ $source_order->get_id() ] = $source_order;
+                    continue;
+                }
+                $error = new WP_Error(
+                    'wcfh_dhl_manual_conflict',
+                    sprintf( 'Those DHL identifiers are already linked to order #%s.', $conflict->get_order_number() )
+                );
+                $error->add_data( array(
+                    'order_id'     => $conflict->get_id(),
+                    'order_number' => $conflict->get_order_number(),
+                    'order_url'    => $conflict->get_edit_order_url(),
+                ), 'wcfh_dhl_manual_conflict' );
+                return $error;
             }
         }
     } while ( count( $identifier_keys ) > $before );

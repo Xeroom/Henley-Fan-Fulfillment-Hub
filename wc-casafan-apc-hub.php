@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.49
+ * Version: 2.47.50
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -1151,7 +1151,8 @@ function wcfh_format_casafan_po_references( $value ) {
 }
 
 function wcfh_format_hub_note( $value ) {
-    return trim( preg_replace( '/\s+/u', ' ', sanitize_textarea_field( (string) $value ) ) );
+    $note = trim( preg_replace( '/\s+/u', ' ', sanitize_textarea_field( (string) $value ) ) );
+    return trim( preg_replace( '/\s*\/\s*Status Error:.*?(?=\s+—|\s+\|\s+|$)/iu', '', $note ) );
 }
 
 add_action( 'woocommerce_before_order_object_save', function ( $order ) {
@@ -7838,16 +7839,11 @@ function wcfh_ajax_reassign_dhl_order() {
     }
     $tracked_number = (string) ( $tracked_match['number'] ?? '' );
     if ( ! $is_virtual_source && '' !== $tracked_number && ! empty( $tracked_match['row'] ) ) {
-        foreach ( array_unique( array_filter( array(
-            absint( $tracked_match['row']['linked_order_id'] ?? 0 ),
-            absint( $tracked_match['row']['temporary_order_id'] ?? 0 ),
-        ) ) ) as $resolved_owner_id ) {
-            $resolved_owner = wc_get_order( $resolved_owner_id );
+        $resolved_owners = wcfh_dhl_active_tracked_row_owners( $tracked_match['row'], $tracked_number );
+        wcfh_dhl_clear_stale_tracked_row_owners( $tracked[ $tracked_number ], $resolved_owners );
+        foreach ( $resolved_owners as $resolved_owner ) {
             if (
-                $resolved_owner
-                && ! is_a( $resolved_owner, 'WC_Order_Refund' )
-                && ! in_array( $resolved_owner->get_status(), array( 'trash', 'cancelled' ), true )
-                && ! in_array( $resolved_owner->get_id(), array( $source->get_id(), $target->get_id() ), true )
+                ! in_array( $resolved_owner->get_id(), array( $source->get_id(), $target->get_id() ), true )
             ) {
                 $fail( sprintf(
                     'Tracking is already assigned to WooCommerce order #%s. Resolve that assignment before reassigning this shipment.',
@@ -7873,17 +7869,11 @@ function wcfh_ajax_reassign_dhl_order() {
             if ( (string) ( $related_row['noorder_reference'] ?? '' ) !== $source_reference ) {
                 continue;
             }
-            $related_owner_ids = array_unique( array_filter( array(
-                absint( $related_row['linked_order_id'] ?? 0 ),
-                absint( $related_row['temporary_order_id'] ?? 0 ),
-            ) ) );
-            foreach ( $related_owner_ids as $related_owner_id ) {
-                $related_owner = wc_get_order( $related_owner_id );
+            $related_owners = wcfh_dhl_active_tracked_row_owners( $related_row, (string) $related_number );
+            wcfh_dhl_clear_stale_tracked_row_owners( $tracked[ $related_number ], $related_owners );
+            foreach ( $related_owners as $related_owner ) {
                 if (
-                    $related_owner
-                    && ! is_a( $related_owner, 'WC_Order_Refund' )
-                    && ! in_array( $related_owner->get_status(), array( 'trash', 'cancelled' ), true )
-                    && $related_owner->get_id() !== $target->get_id()
+                    $related_owner->get_id() !== $target->get_id()
                 ) {
                     $fail( sprintf(
                         'Tracking row %s is still assigned to WooCommerce order #%s. Resolve that assignment before moving this NOORDER shipment.',
