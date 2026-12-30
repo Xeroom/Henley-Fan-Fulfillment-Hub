@@ -487,6 +487,19 @@ function wcfh_dhl_track( $number, $source = 'manual', $manage_lock = true, $know
     $hash    = md5( wp_json_encode( array( $info['found'] ?? false, $info['status'] ?? '', $info['estimated'] ?? '', $info['delivered'] ?? false ) ) );
 
     $row['checked']   = time();
+    if (
+        empty( $row['delivery_email_ts'] )
+        && '' === trim( (string) ( $row['delivery_date'] ?? '' ) )
+        && ! empty( $info['found'] )
+        && empty( $info['delivered'] )
+    ) {
+        $row['estimated'] = (string) ( $info['estimated'] ?? '' );
+        $api_date_value = (string) $row['estimated'];
+        $api_date_ts = '' !== $api_date_value ? strtotime( $api_date_value ) : false;
+        if ( false !== $api_date_ts ) {
+            $row['delivery_date'] = wp_date( 'Y-m-d', $api_date_ts );
+        }
+    }
     $aliases = array_values( array_unique( array_merge(
         (array) ( $row['aliases'] ?? array() ),
         $candidate_ids
@@ -4735,6 +4748,37 @@ function wcfh_dhl_poll_notifications() {
             $order->save();
         }
         if ( '' === $date ) {
+            $existing_delivery_date = trim( (string) ( $tracked[ $number ]['delivery_date'] ?? '' ) );
+            if (
+                '' === $existing_delivery_date
+                && empty( $tracked[ $number ]['delivery_email_ts'] )
+            ) {
+                $lookup = wcfh_dhl_lookup( $number );
+                if ( ! is_wp_error( $lookup ) && ! empty( $lookup['found'] ) && empty( $lookup['delivered'] ) ) {
+                    $tracked[ $number ]['estimated'] = (string) ( $lookup['estimated'] ?? '' );
+                    $api_date_value = (string) $tracked[ $number ]['estimated'];
+                    $api_date_ts = '' !== $api_date_value ? strtotime( $api_date_value ) : false;
+                    if ( false !== $api_date_ts ) {
+                        $tracked[ $number ]['delivery_date'] = wp_date( 'Y-m-d', $api_date_ts );
+                        $existing_delivery_date = $tracked[ $number ]['delivery_date'];
+                        update_option( 'wcfh_dhl_tracked', $tracked, false );
+                        foreach ( $orders as $order ) {
+                            if ( $order->get_meta( '_wcfh_virtual_noorder' ) ) {
+                                continue;
+                            }
+                            if ( '' === trim( (string) $order->get_meta( '_wcfh_dhl_delivery_date' ) ) ) {
+                                $order->update_meta_data( '_wcfh_dhl_delivery_date', $existing_delivery_date );
+                                $order->save();
+                            }
+                        }
+                    }
+                }
+            }
+            if ( '' !== $existing_delivery_date ) {
+                $lines[] = $number . ' -> DHL tracking date ' . wp_date( 'D jS M', strtotime( $existing_delivery_date . ' 12:00:00' ) )
+                    . ' retained/recovered (email had no delivery date)';
+                continue;
+            }
             $lines[] = $created_placeholder
                 ? $number . ' -> created ' . wcfh_dhl_display_order_number( $orders[0] ) . ' (no delivery date in email)'
                 : $number . ' (no delivery date in email; matching order already exists)';
