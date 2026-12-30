@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.36
+ * Version: 2.47.37
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -6030,7 +6030,30 @@ function wcfh_render_dashboard_page() {
                     }
                     if (row) {
                         const statusFlag = row.querySelector('.wcfh-fulfillment-flag-cell');
-                        if (statusFlag && result.data.fulfillment_flag) {
+                        const deliveredDateText = String(result.data.matched_delivery_date || '');
+                        const deliveredDateParts = deliveredDateText.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+                        const deliveredDate = deliveredDateParts
+                            ? new Date(Number(deliveredDateParts[1]), Number(deliveredDateParts[2]) - 1, Number(deliveredDateParts[3]), 12)
+                            : null;
+                        const hasValidDeliveredDate = deliveredDate
+                            && deliveredDate.getFullYear() === Number(deliveredDateParts[1])
+                            && deliveredDate.getMonth() === Number(deliveredDateParts[2]) - 1
+                            && deliveredDate.getDate() === Number(deliveredDateParts[3]);
+                        if (
+                            statusFlag
+                            && result.data.fulfillment_status === 'dhl_delivered'
+                            && hasValidDeliveredDate
+                        ) {
+                            const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                            const deliveredLabel = String(deliveredDate.getDate()).padStart(2, '0') + ' '
+                                + monthNames[deliveredDate.getMonth()] + ' '
+                                + deliveredDate.getFullYear();
+                            const deliveredTag = document.createElement('span');
+                            deliveredTag.className = 'wcfh-fulfillment-flag wcfh-delivery-tag';
+                            deliveredTag.style.cssText = 'display:inline-block;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;';
+                            deliveredTag.textContent = '🚚 Delivered ' + deliveredLabel;
+                            statusFlag.replaceChildren(deliveredTag);
+                        } else if (statusFlag && result.data.fulfillment_flag) {
                             statusFlag.innerHTML = result.data.fulfillment_flag;
                         }
                         row.classList.remove('wcfh-st-delivered', 'wcfh-delivered-alt', 'wcfh-st-dhl', 'wcfh-dhl-alt', 'wcfh-st-today', 'wcfh-delivery-today-alt', 'wcfh-st-dn', 'wcfh-st-label', 'wcfh-st-done');
