@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.52
+ * Version: 2.47.53
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -4810,7 +4810,7 @@ function wcfh_render_dashboard_page() {
                             <tr class="wcfh-order-row<?php
                                 // Traffic light: red = selected, light amber = APC label, dark amber = + delivery note, green = completed.
                                 $delivery_tag = wcfh_dhl_delivery_tag( $order );
-                                if ( 'dhl_delivered' === $fulfillment_status || ( $delivery_tag && 'unconfirmed' === $delivery_tag[0] ) ) {
+                                if ( wcfh_dhl_order_is_delivered( $order ) || ( $delivery_tag && 'unconfirmed' === $delivery_tag[0] ) ) {
                                     echo ' wcfh-st-delivered';
                                 } elseif ( $delivery_tag && in_array( $delivery_tag[0], array( 'today', 'later' ), true ) ) {
                                     echo ' wcfh-st-today';
@@ -6055,28 +6055,16 @@ function wcfh_render_dashboard_page() {
                     }
                     if (row) {
                         const statusFlag = row.querySelector('.wcfh-fulfillment-flag-cell');
-                        const deliveredDateText = String(result.data.matched_delivery_date || '');
-                        const deliveredDateParts = deliveredDateText.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-                        const deliveredDate = deliveredDateParts
-                            ? new Date(Number(deliveredDateParts[1]), Number(deliveredDateParts[2]) - 1, Number(deliveredDateParts[3]), 12)
-                            : null;
-                        const hasValidDeliveredDate = deliveredDate
-                            && deliveredDate.getFullYear() === Number(deliveredDateParts[1])
-                            && deliveredDate.getMonth() === Number(deliveredDateParts[2]) - 1
-                            && deliveredDate.getDate() === Number(deliveredDateParts[3]);
                         if (
                             statusFlag
-                            && result.data.fulfillment_status === 'dhl_delivered'
-                            && hasValidDeliveredDate
+                            && result.data.delivery_tag
+                            && result.data.delivery_tag_label
                         ) {
                             const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-                            const deliveredLabel = String(deliveredDate.getDate()).padStart(2, '0') + ' '
-                                + monthNames[deliveredDate.getMonth()] + ' '
-                                + deliveredDate.getFullYear();
                             const deliveredTag = document.createElement('span');
                             deliveredTag.className = 'wcfh-fulfillment-flag wcfh-delivery-tag';
-                            deliveredTag.style.cssText = 'display:inline-block;background:#7e22ce;color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;';
-                            deliveredTag.textContent = '🚚 Delivered ' + deliveredLabel;
+                            deliveredTag.style.cssText = 'display:inline-block;background:' + (result.data.delivery_tag === 'unconfirmed' ? '#b45309' : '#7e22ce') + ';color:#fff;padding:4px 8px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.3;';
+                            deliveredTag.textContent = '🚚 ' + result.data.delivery_tag_label;
                             statusFlag.replaceChildren(deliveredTag);
                         } else if (statusFlag && result.data.fulfillment_flag) {
                             statusFlag.innerHTML = result.data.fulfillment_flag;
@@ -8045,9 +8033,10 @@ function wcfh_ajax_reassign_dhl_order() {
     $target->update_meta_data( '_wcfh_dhl_reassignment_note', $audit_note );
     $target->add_order_note( $audit_note );
     if ( $target->get_meta( '_wcfh_dhl_delivered' ) ) {
-        wcfh_advance_fulfillment_status( $target, 'dhl_delivered' );
-    } else {
-        wcfh_advance_fulfillment_status( $target, 'dhl_shipped' );
+        $target_status = wcfh_get_order_base_fulfillment_status( $target );
+        if ( ! in_array( $target_status, array( 'despatch', 'collected', 'completed' ), true ) ) {
+            wcfh_advance_fulfillment_status( $target, 'dhl_delivered' );
+        }
     }
     $target->save();
 
@@ -8374,7 +8363,13 @@ function wcfh_get_fulfillment_statuses() {
 function wcfh_get_order_fulfillment_status( $order ) {
     $status = wcfh_get_order_base_fulfillment_status( $order );
     if ( wcfh_dhl_order_is_delivered( $order ) ) {
+        if ( in_array( $status, array( 'despatch', 'collected', 'completed' ), true ) ) {
+            return $status;
+        }
         return 'dhl_delivered';
+    }
+    if ( in_array( $status, array( 'despatch', 'collected', 'completed' ), true ) ) {
+        return $status;
     }
     // DHL tracking on the order means at least "DHL shipped", whatever earlier stage is stored.
     if ( '' !== (string) $order->get_meta( '_wcfh_dhl_tracking' ) && 'dhl_unmatched' !== $status ) {

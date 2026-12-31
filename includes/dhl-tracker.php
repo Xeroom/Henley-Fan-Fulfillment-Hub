@@ -1652,7 +1652,12 @@ function wcfh_dhl_apply_tracked_metadata_to_order( $order, $number, $row, $po = 
             $changed = true;
         }
     }
-    if ( $delivery_tuple_won && ! empty( $row['delivered'] ) && function_exists( 'wcfh_advance_fulfillment_status' ) ) {
+    if (
+        $delivery_tuple_won
+        && ! empty( $row['delivered'] )
+        && function_exists( 'wcfh_advance_fulfillment_status' )
+        && ! in_array( wcfh_get_order_base_fulfillment_status( $order ), array( 'despatch', 'collected', 'completed' ), true )
+    ) {
         wcfh_advance_fulfillment_status( $order, 'dhl_delivered' );
         $changed = true;
     }
@@ -6211,7 +6216,10 @@ add_action( 'wp_ajax_wcfh_dhl_manual_link', function () {
     }
     $fulfillment_status = wcfh_get_order_fulfillment_status( $result['order'] );
     $delivery_tag       = wcfh_dhl_delivery_tag( $result['order'] );
-    if ( 'dhl_delivered' === $fulfillment_status || ( $delivery_tag && 'unconfirmed' === $delivery_tag[0] ) ) {
+    if (
+        wcfh_dhl_order_is_delivered( $result['order'] )
+        || ( $delivery_tag && 'unconfirmed' === $delivery_tag[0] )
+    ) {
         $row_class = 'wcfh-st-delivered';
     } elseif ( $delivery_tag && in_array( $delivery_tag[0], array( 'today', 'later' ), true ) ) {
         $row_class = 'wcfh-st-today';
@@ -6251,6 +6259,8 @@ add_action( 'wp_ajax_wcfh_dhl_manual_link', function () {
         'fulfillment_status' => $fulfillment_status,
         'fulfillment_label'  => wcfh_get_fulfillment_statuses()[ $fulfillment_status ] ?? $fulfillment_status,
         'fulfillment_flag'   => wcfh_get_fulfillment_flag_html( $fulfillment_status ),
+        'delivery_tag'       => $delivery_tag ? $delivery_tag[0] : '',
+        'delivery_tag_label' => $delivery_tag ? $delivery_tag[1] : '',
         'row_class'          => $row_class,
         'ship_date'          => $ship_date,
         'ship_date_display'  => $ship_dt ? $ship_dt->format( 'd M y' ) : '—',
