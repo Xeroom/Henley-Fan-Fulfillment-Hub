@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.53
+ * Version: 2.47.54
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -5061,6 +5061,14 @@ function wcfh_render_dashboard_page() {
                                             <?php if ( '' !== $split_waybill && wcfh_dhl_identifier_key( $split_waybill ) !== wcfh_dhl_identifier_key( $split_tracking ) ) : ?>
                                                 / <a href="<?php echo esc_url( wcfh_dhl_track_url( $split_waybill ) ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html( $split_waybill ); ?></a>
                                             <?php endif; ?>
+                                            <button type="button"
+                                                    class="button button-small wcfh-unmerge-dhl-split"
+                                                    data-order-id="<?php echo esc_attr( $order_id ); ?>"
+                                                    data-tracking="<?php echo esc_attr( $split_tracking ); ?>"
+                                                    data-nonce="<?php echo esc_attr( wp_create_nonce( 'wcfh_unmerge_dhl_split_' . $order_id ) ); ?>"
+                                                    style="min-height:18px;line-height:1;padding:1px 5px;margin-left:6px;font-size:10px;color:#b32d2e;border-color:#b32d2e;">
+                                                Unmerge
+                                            </button>
                                         </span><br>
                                     <?php endforeach; ?>
                                     <div class="wcfh-manual-dhl-link"<?php echo $dhl_is_linked ? ' hidden' : ''; ?>>
@@ -5807,6 +5815,32 @@ function wcfh_render_dashboard_page() {
                 })
                 .catch(function(err) {
                     alert(err.message || 'The DHL shipment could not be reassigned.');
+                    btn.disabled = false;
+                });
+        });
+
+        document.addEventListener('click', function(e) {
+            const btn = e.target.closest('.wcfh-unmerge-dhl-split');
+            if (!btn) return;
+            const tracking = btn.getAttribute('data-tracking') || '';
+            if (!window.confirm('Unmerge DHL split delivery ' + tracking + ' from this WooCommerce order and restore it to NOORDER for reassignment?')) return;
+            btn.disabled = true;
+            const body = new URLSearchParams();
+            body.append('action', 'wcfh_unmerge_dhl_split');
+            body.append('nonce', btn.getAttribute('data-nonce'));
+            body.append('order_id', btn.getAttribute('data-order-id'));
+            body.append('tracking', tracking);
+            fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body })
+                .then(function(response) { return response.json(); })
+                .then(function(data) {
+                    if (!data || !data.success) {
+                        throw new Error(data && data.data && data.data.message ? data.data.message : 'The split delivery could not be unmerged.');
+                    }
+                    alert(data.data.message);
+                    window.location.reload();
+                })
+                .catch(function(error) {
+                    alert(error.message || 'The split delivery could not be unmerged.');
                     btn.disabled = false;
                 });
         });
@@ -7782,6 +7816,12 @@ function wcfh_ajax_reassign_dhl_order() {
         }
         $target_po = wcfh_dhl_normalize_po_value( $target->get_meta( '_casafan_po_number' ) );
         $split_assignment = '' !== $source_po && $source_po === $target_po;
+        if ( $split_assignment && 'completed' === (string) $target->get_status() ) {
+            $fail( sprintf(
+                'Order #%s is completed. Reopen it before assigning a new split DHL delivery, or choose an active order.',
+                $target->get_order_number()
+            ), 409 );
+        }
     }
     if (
         '' !== $target_tracking
@@ -8099,6 +8139,41 @@ function wcfh_ajax_reassign_dhl_order() {
         'message' => $is_virtual_source
             ? sprintf( 'DHL shipment %s was assigned to order #%s. The temporary NOORDER row has been linked to it.', $tracking, $target_number )
             : sprintf( 'DHL shipment %s was reassigned to order #%s. Both orders have been updated.', $tracking, $target_number ),
+    ) );
+}
+
+add_action( 'wp_ajax_wcfh_unmerge_dhl_split', 'wcfh_ajax_unmerge_dhl_split' );
+function wcfh_ajax_unmerge_dhl_split() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
+    }
+    $order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+    if (
+        ! $order_id
+        || ! check_ajax_referer( 'wcfh_unmerge_dhl_split_' . $order_id, 'nonce', false )
+    ) {
+        wp_send_json_error( array( 'message' => 'Security verification failed. Reload the Hub and try again.' ), 403 );
+    }
+    $tracking = isset( $_POST['tracking'] )
+        ? preg_replace( '/[^A-Za-z0-9]/', '', (string) wp_unslash( $_POST['tracking'] ) )
+        : '';
+    if ( '' === $tracking ) {
+        wp_send_json_error( array( 'message' => 'The split tracking number is missing.' ), 400 );
+    }
+    if ( ! wcfh_dhl_acquire_lock( 5 ) ) {
+        wp_send_json_error( array( 'message' => 'A Casa or DHL email check is already running. Try again shortly.' ), 409 );
+    }
+    $result = wcfh_dhl_unmerge_split_delivery( wc_get_order( $order_id ), $tracking );
+    wcfh_dhl_release_lock();
+    if ( is_wp_error( $result ) ) {
+        wp_send_json_error( array( 'message' => $result->get_error_message() ), 409 );
+    }
+    wp_send_json_success( array(
+        'message' => sprintf(
+            'Split DHL delivery %s was unmerged and restored to %s.',
+            $result['tracking'],
+            $result['reference']
+        ),
     ) );
 }
 
