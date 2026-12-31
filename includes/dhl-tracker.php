@@ -1099,7 +1099,16 @@ function wcfh_dhl_merge_delivery_state( &$target, $source ) {
     $target_ts = wcfh_dhl_delivery_email_order_ts( $target['delivery_email_ts'] ?? 0 );
     $source_ts = wcfh_dhl_delivery_email_order_ts( $source['delivery_email_ts'] ?? 0 );
     $source_date = trim( (string) ( $source['delivery_date'] ?? '' ) );
-    if ( ! $source_ts || '' === $source_date || $source_ts <= $target_ts ) {
+    $target_date = trim( (string) ( $target['delivery_date'] ?? '' ) );
+    $source_delivered = ! empty( $source['delivered'] );
+    if ( '' === $source_date ) {
+        return false;
+    }
+    if ( ! $source_ts ) {
+        if ( $target_ts || '' !== $target_date || ! empty( $target['delivered'] ) || $source_delivered ) {
+            return false;
+        }
+    } elseif ( $source_ts <= $target_ts ) {
         return false;
     }
     $target['delivery_date'] = $source_date;
@@ -1614,7 +1623,17 @@ function wcfh_dhl_apply_tracked_metadata_to_order( $order, $number, $row, $po = 
     $delivery_email_ts = wcfh_dhl_delivery_email_order_ts( $row['delivery_email_ts'] ?? 0 );
     $order_delivery_email_ts = wcfh_dhl_delivery_email_order_ts( $order->get_meta( '_wcfh_dhl_delivery_email_ts' ) );
     $delivery_date = trim( (string) ( $row['delivery_date'] ?? '' ) );
-    $delivery_tuple_won = $delivery_email_ts > $order_delivery_email_ts && '' !== $delivery_date;
+    $delivery_tuple_won = '' !== $delivery_date
+        && (
+            $delivery_email_ts > $order_delivery_email_ts
+            || (
+                ! $delivery_email_ts
+                && ! $order_delivery_email_ts
+                && '' === trim( (string) $order->get_meta( '_wcfh_dhl_delivery_date' ) )
+                && ! $order->get_meta( '_wcfh_dhl_delivered' )
+                && empty( $row['delivered'] )
+            )
+        );
     if ( $delivery_tuple_won ) {
         $order->update_meta_data( '_wcfh_dhl_delivery_date', $delivery_date );
         $changed = true;
@@ -1692,12 +1711,18 @@ function wcfh_dhl_transfer_newer_delivery_state( $target, $source ) {
     }
     $target_ts = wcfh_dhl_delivery_email_order_ts( $target->get_meta( '_wcfh_dhl_delivery_email_ts' ) );
     $source_ts = wcfh_dhl_delivery_email_order_ts( $source->get_meta( '_wcfh_dhl_delivery_email_ts' ) );
+    $target_date = trim( (string) $target->get_meta( '_wcfh_dhl_delivery_date' ) );
     $source_date = trim( (string) $source->get_meta( '_wcfh_dhl_delivery_date' ) );
-    if ( ! $source_ts || '' === $source_date || $source_ts <= $target_ts ) {
+    $source_delivered = (bool) $source->get_meta( '_wcfh_dhl_delivered' );
+    if (
+        '' === $source_date
+        || ( $source_ts && $source_ts <= $target_ts )
+        || ( ! $source_ts && ( $target_ts || '' !== $target_date || $target->get_meta( '_wcfh_dhl_delivered' ) || $source_delivered ) )
+    ) {
         return false;
     }
     $target->update_meta_data( '_wcfh_dhl_delivery_date', $source_date );
-    if ( $source->get_meta( '_wcfh_dhl_delivered' ) ) {
+    if ( $source_delivered ) {
         $target->update_meta_data( '_wcfh_dhl_delivered', '1' );
     } else {
         $target->delete_meta_data( '_wcfh_dhl_delivered' );

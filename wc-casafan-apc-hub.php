@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Casafan & APC Hypaship Fulfillment Hub
  * Description: One-click Casafan PO email sender (auto-incrementing from 2952), APC Hypaship v3 API shipping label generator, single & batch Zebra PDF label printing, live search/filtering, status syncing, and consignment cancellation.
- * Version: 2.47.51
+ * Version: 2.47.52
  * Author: Henley Fan
  * Requires Plugins: woocommerce
  * GitHub Plugin URI: Xeroom/Henley-Fan-Fulfillment-Hub
@@ -8004,7 +8004,16 @@ function wcfh_ajax_reassign_dhl_order() {
     $target_delivery_email_ts = wcfh_dhl_delivery_email_order_ts( $target->get_meta( '_wcfh_dhl_delivery_email_ts' ) );
     $source_delivery_wins = (
         '' !== $delivery_date
-        && $delivery_email_ts > $target_delivery_email_ts
+        && (
+            $delivery_email_ts > $target_delivery_email_ts
+            || (
+                ! $delivery_email_ts
+                && ! $target_delivery_email_ts
+                && '' === trim( (string) $target->get_meta( '_wcfh_dhl_delivery_date' ) )
+                && ! $target->get_meta( '_wcfh_dhl_delivered' )
+                && '' === $dhl_delivered
+            )
+        )
     );
     if ( $source_delivery_wins ) {
         $target->update_meta_data( '_wcfh_dhl_delivery_date', $delivery_date );
