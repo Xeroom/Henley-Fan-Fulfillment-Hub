@@ -4152,6 +4152,44 @@ function wcfh_dhl_find_orders_by_identifiers( $identifiers, $include_trash = fal
     } ) );
 }
 
+function wcfh_dhl_find_orders_by_exact_waybills( $waybills, $tracked_override = null ) {
+    $waybill_keys = array_values( array_unique( array_filter( array_map(
+        'wcfh_dhl_identifier_key',
+        (array) $waybills
+    ) ) ) );
+    if ( empty( $waybill_keys ) ) {
+        return array();
+    }
+    $orders = array();
+    foreach ( wcfh_dhl_find_orders_by_identifiers( (array) $waybills ) as $candidate ) {
+        if ( in_array( (string) $candidate->get_status(), array( 'cancelled', 'trash' ), true ) ) {
+            continue;
+        }
+        $candidate_keys = array_values( array_unique( array_filter( array_map(
+            'wcfh_dhl_identifier_key',
+            array( (string) $candidate->get_meta( '_wcfh_dhl_waybill' ) )
+        ) ) ) );
+        foreach ( (array) $candidate->get_meta( '_wcfh_dhl_split_deliveries' ) as $split_delivery ) {
+            $candidate_keys[] = wcfh_dhl_identifier_key( (string) ( $split_delivery['waybill'] ?? '' ) );
+        }
+        if ( array_intersect( $waybill_keys, array_filter( $candidate_keys ) ) ) {
+            $orders[ $candidate->get_id() ] = $candidate;
+        }
+    }
+    $tracked = is_array( $tracked_override )
+        ? $tracked_override
+        : (array) get_option( 'wcfh_dhl_tracked', array() );
+    foreach ( $tracked as $number => $row ) {
+        if ( ! in_array( wcfh_dhl_identifier_key( (string) ( $row['waybill'] ?? '' ) ), $waybill_keys, true ) ) {
+            continue;
+        }
+        foreach ( wcfh_dhl_active_tracked_row_owners( $row, (string) $number ) as $owner ) {
+            $orders[ $owner->get_id() ] = $owner;
+        }
+    }
+    return array_values( $orders );
+}
+
 function wcfh_dhl_test_linkage_rows( $limit = 8 ) {
     $orders = wc_get_orders( array(
         'type'       => 'shop_order',
@@ -4393,8 +4431,9 @@ function wcfh_dhl_poll_notifications() {
     $retry_seen_dates = ! get_option( 'wcfh_dhl_notification_retry_dates_v1', false );
     $recover_seen_delivered = ! get_option( 'wcfh_dhl_notification_recover_delivered_v2', false );
     $recover_seen_text = ! get_option( 'wcfh_dhl_notification_recover_text_v1', false );
+    $recover_seen_waybill = ! get_option( 'wcfh_dhl_notification_recover_waybill_v1', false );
     $seen = (array) get_option( 'wcfh_dhl_seen_notif', array() );
-    $notification_query = $recover_unmatched || $recover_seen_delivered || $recover_seen_text
+    $notification_query = $recover_unmatched || $recover_seen_delivered || $recover_seen_text || $recover_seen_waybill
         ? 'in:inbox newer_than:60d (from:dhl OR subject:"DHL On Demand")'
         : 'in:inbox newer_than:7d (from:dhl OR subject:"DHL On Demand")';
     $list = wcfh_dhl_gmail_get( '/messages?maxResults=50&q=' . rawurlencode( $notification_query ) );
@@ -4424,6 +4463,7 @@ function wcfh_dhl_poll_notifications() {
             && ! $retry_seen_dates
             && ! $recover_seen_delivered
             && ! $recover_seen_text
+            && ! $recover_seen_waybill
             && in_array( $item['id'], $seen, true )
         ) {
             continue;
@@ -4479,6 +4519,15 @@ function wcfh_dhl_poll_notifications() {
         }
         $identifiers = array_values( array_unique( array_merge( array( $number ), $notification_numbers, $resolved_identifiers ) ) );
         $orders = wcfh_dhl_find_orders_by_identifiers( $identifiers );
+        $exact_waybill_orders = wcfh_dhl_find_orders_by_exact_waybills( $notification_waybills, $tracked );
+        if ( 1 === count( $exact_waybill_orders ) ) {
+            $orders = $exact_waybill_orders;
+            $tracked_match = wcfh_dhl_tracked_row_for_identifier( $number, $tracked );
+            if ( ! empty( $tracked_match['row'] ) ) {
+                $tracked_match['row']['linked_order_id'] = (int) $exact_waybill_orders[0]->get_id();
+                $tracked[ (string) $tracked_match['number'] ] = $tracked_match['row'];
+            }
+        }
         $identifier_temporary_orders = array_values( array_filter( $orders, function ( $order ) {
             return $order->get_meta( '_wcfh_temporary_casa_shipment' )
                 && ! in_array( $order->get_status(), array( 'cancelled', 'trash' ), true );
@@ -5107,6 +5156,7 @@ function wcfh_dhl_poll_notifications() {
     update_option( 'wcfh_dhl_notification_retry_dates_v1', true, false );
     update_option( 'wcfh_dhl_notification_recover_delivered_v2', true, false );
     update_option( 'wcfh_dhl_notification_recover_text_v1', true, false );
+    update_option( 'wcfh_dhl_notification_recover_waybill_v1', true, false );
     if ( ! $placeholder_failed ) {
         update_option( 'wcfh_dhl_notification_placeholders_v8', true, false );
     }
